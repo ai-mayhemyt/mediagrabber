@@ -89,32 +89,49 @@ fi
 cd "$APP_DIR"
 
 if [ -d .git ]; then
-  git fetch --all --tags || true
-  if [ "$RELEASE_CHANNEL" = "stable" ]; then
-    LATEST_STABLE_TAG="$(git tag --sort=-v:refname | grep -viE 'pre|nightly|rc|alpha|beta|dev' | head -n 1 || true)"
-    if [ -n "$LATEST_STABLE_TAG" ]; then
-      echo "==> Checking out latest full release tag: $LATEST_STABLE_TAG"
-      git checkout "$LATEST_STABLE_TAG" || true
-    else
-      git checkout "$DEFAULT_BRANCH" 2>/dev/null || true
-      git pull --ff-only origin "$DEFAULT_BRANCH" 2>/dev/null || true
-    fi
+  if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then
+    echo "==> Uncommitted local changes detected in $APP_DIR; keeping local files without git checkout."
   else
-    echo "==> Tracking nightly channel (${NIGHTLY_BRANCH} / latest nightly pre-release)..."
-    git checkout "$NIGHTLY_BRANCH" 2>/dev/null \
-      || git checkout -b "$NIGHTLY_BRANCH" "origin/$NIGHTLY_BRANCH" 2>/dev/null \
-      || git checkout "$DEFAULT_BRANCH" 2>/dev/null \
-      || true
-    git pull --ff-only origin "$NIGHTLY_BRANCH" 2>/dev/null \
-      || git pull --ff-only origin "$DEFAULT_BRANCH" 2>/dev/null \
-      || true
+    git fetch --all --tags || true
+    if [ "$RELEASE_CHANNEL" = "stable" ]; then
+      LATEST_STABLE_TAG="$(git tag --sort=-v:refname | grep -viE 'pre|nightly|rc|alpha|beta|dev' | head -n 1 || true)"
+      BRANCH_PKG_VER="$(git show "origin/${DEFAULT_BRANCH}:package.json" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+      USE_TAG=0
+      if [ -n "$LATEST_STABLE_TAG" ]; then
+        TAG_VER="${LATEST_STABLE_TAG#v}"
+        if [ -z "$BRANCH_PKG_VER" ] || [ "$(printf '%s\n%s\n' "$BRANCH_PKG_VER" "$TAG_VER" | sort -V | tail -n 1)" = "$TAG_VER" ]; then
+          USE_TAG=1
+        fi
+      fi
+      if [ "$USE_TAG" -eq 1 ]; then
+        echo "==> Checking out latest full release tag: $LATEST_STABLE_TAG"
+        git checkout "$LATEST_STABLE_TAG" || true
+      else
+        echo "==> Updating ${DEFAULT_BRANCH} branch (${BRANCH_PKG_VER:-latest})..."
+        git checkout "$DEFAULT_BRANCH" 2>/dev/null || true
+        git pull --ff-only origin "$DEFAULT_BRANCH" 2>/dev/null || true
+      fi
+    else
+      echo "==> Tracking nightly channel (${NIGHTLY_BRANCH} / latest nightly pre-release)..."
+      git checkout "$NIGHTLY_BRANCH" 2>/dev/null \
+        || git checkout -b "$NIGHTLY_BRANCH" "origin/$NIGHTLY_BRANCH" 2>/dev/null \
+        || git checkout "$DEFAULT_BRANCH" 2>/dev/null \
+        || true
+      git pull --ff-only origin "$NIGHTLY_BRANCH" 2>/dev/null \
+        || git pull --ff-only origin "$DEFAULT_BRANCH" 2>/dev/null \
+        || true
+    fi
   fi
 fi
 
 echo "==> Installing mandatory downloaders (yt-dlp, spotdl, gallery-dl) into ${APP_DIR}/.venv..."
 VENV_DIR="${APP_DIR}/.venv"
-if [ ! -d "$VENV_DIR" ]; then
-  python3 -m venv "$VENV_DIR"
+if [ ! -x "$VENV_DIR/bin/pip" ]; then
+  rm -rf "$VENV_DIR"
+  python3 -m venv "$VENV_DIR" || true
+fi
+if [ ! -x "$VENV_DIR/bin/pip" ] && [ -x "$VENV_DIR/bin/python3" ]; then
+  "$VENV_DIR/bin/python3" -m ensurepip --upgrade || true
 fi
 "$VENV_DIR/bin/pip" install --upgrade pip
 "$VENV_DIR/bin/pip" install --upgrade yt-dlp spotdl gallery-dl
@@ -157,6 +174,10 @@ echo "==> Installing Node dependencies & building MediaGrabber..."
 npm install --no-package-lock --legacy-peer-deps
 npm run build
 npm run build:server
+if [ -f "dist-server/server.cjs" ]; then
+  echo "==> Installing/updating mediagrabber CLI to /usr/local/bin/mediagrabber..."
+  sudo ln -sf "${APP_DIR}/dist-server/server.cjs" /usr/local/bin/mediagrabber
+fi
 sudo chown -R "${TARGET_USER}:${TARGET_GROUP}" "$APP_DIR" "$DATA_DIR"
 
 if command -v systemctl >/dev/null 2>&1; then
@@ -181,8 +202,14 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
+  if systemctl list-unit-files | grep -q '^mediagrabber\.service'; then
+    sudo systemctl stop mediagrabber || true
+  fi
+  sudo pkill -f "${APP_DIR}/dist-server/server\.cjs" 2>/dev/null || true
+  sudo pkill -f "tsx server\.ts" 2>/dev/null || true
   sudo systemctl daemon-reload
-  sudo systemctl enable --now mediagrabber
+  sudo systemctl enable mediagrabber
+  sudo systemctl restart mediagrabber
   sudo systemctl status mediagrabber --no-pager || true
   echo "==> MediaGrabber (${RELEASE_CHANNEL} channel) is running on http://127.0.0.1:${PORT}."
   echo "==> First Run: open http://127.0.0.1:${PORT} in your browser to create your Administrator account."

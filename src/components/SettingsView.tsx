@@ -50,6 +50,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [cookiePasteText, setCookiePasteText] = useState('');
   const [cookieBusyKind, setCookieBusyKind] = useState<'youtube' | 'gallery' | null>(null);
   const [runningAutoDedup, setRunningAutoDedup] = useState(false);
+  const [runningExtractorUpdates, setRunningExtractorUpdates] = useState(false);
   const ytCookieInputRef = useRef<HTMLInputElement | null>(null);
   const galleryCookieInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -348,8 +349,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               onClick={() => {
                 updateField('yt_naming_template', '%(title).150s.%(ext)s');
-                updateField('music_naming_template', '{artist}/{album}/{title}.{ext}');
-                updateField('gallery_naming_template', '%(title).100s-%(id)s.%(ext)s');
+                updateField('music_naming_template', '{artist}/{album}/{title}.{output-ext}');
+                updateField('gallery_naming_template', '{category}_{filename}.{extension}');
               }}
               className="px-2.5 py-1 rounded border text-[11px] font-medium whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-muted)' }}
@@ -373,9 +374,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Spotify Output Template (<code className="font-mono">spotdl --output</code>)</span>
               <input
                 type="text"
-                value={settings.music_naming_template ?? '{artist}/{album}/{title}.{ext}'}
+                value={settings.music_naming_template ?? '{artist}/{album}/{title}.{output-ext}'}
                 onChange={(e) => updateField('music_naming_template', e.target.value)}
-                placeholder="{artist}/{album}/{title}.{ext}"
+                placeholder="{artist}/{album}/{title}.{output-ext}"
                 className={`${inputClass} font-mono text-xs`}
                 style={inputStyle}
               />
@@ -384,9 +385,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Social / Gallery Filename Template (<code className="font-mono">gallery-dl --filename</code>)</span>
               <input
                 type="text"
-                value={settings.gallery_naming_template ?? '%(title).100s-%(id)s.%(ext)s'}
+                value={settings.gallery_naming_template ?? '{category}_{filename}.{extension}'}
                 onChange={(e) => updateField('gallery_naming_template', e.target.value)}
-                placeholder="%(title).100s-%(id)s.%(ext)s"
+                placeholder="{category}_{filename}.{extension}"
                 className={`${inputClass} font-mono text-xs`}
                 style={inputStyle}
               />
@@ -995,6 +996,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {settings.auto_dedup_last_run
               ? `Last run (${new Date(settings.auto_dedup_last_run).toLocaleString()}): ${settings.auto_dedup_last_summary || 'Completed'}`
               : 'No automated cleanup pass has run yet. Keeps the largest copy of exact byte duplicates and moves extras to duplicates_trash.'}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t flex flex-col gap-3" style={{ borderColor: 'var(--mg-border)' }}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            <label className="flex flex-col gap-1.5 text-xs font-medium">
+              <span>Automatic Downloader Updates</span>
+              <select
+                value={settings.auto_update_extractors === false ? 'off' : 'on'}
+                onChange={(e) => updateField('auto_update_extractors', e.target.value !== 'off')}
+                className={inputClass}
+                style={inputStyle}
+              >
+                <option value="on">Enabled (yt-dlp, spotdl, gallery-dl)</option>
+                <option value="off">Off (Manual Updates Only)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium">
+              <span>Update Cadence (10–30 Days)</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={10}
+                  max={30}
+                  disabled={settings.auto_update_extractors === false}
+                  value={settings.extractor_update_interval_days ?? 14}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value || '14', 10);
+                    const clamped = Number.isFinite(n) ? Math.max(10, Math.min(30, n)) : 14;
+                    updateField('extractor_update_interval_days', clamped);
+                  }}
+                  className={`${inputClass} w-24 font-mono tabular-nums disabled:opacity-50`}
+                  style={inputStyle}
+                />
+                <span className="text-xs" style={{ color: 'var(--mg-muted)' }}>
+                  days (default 14)
+                </span>
+              </div>
+            </label>
+            <div className="flex justify-start sm:justify-end">
+              <button
+                type="button"
+                disabled={runningExtractorUpdates}
+                onClick={async () => {
+                  setRunningExtractorUpdates(true);
+                  try {
+                    const res = await fetch('/api/server/dependencies/run-scheduled', { method: 'POST' });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      onNotify('error', data.error || 'Failed to run extractor updates.');
+                      return;
+                    }
+                    if (data.settings) setSettings(data.settings);
+                    onNotify(
+                      data.ok ? 'success' : 'info',
+                      data.summary || 'Checked yt-dlp, spotdl & gallery-dl updates.'
+                    );
+                  } catch {
+                    onNotify('error', 'Failed to run extractor updates.');
+                  } finally {
+                    setRunningExtractorUpdates(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+                style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              >
+                <Download className={`w-3.5 h-3.5 ${runningExtractorUpdates ? 'animate-bounce' : ''}`} />
+                <span>{runningExtractorUpdates ? 'Updating Tools...' : 'Update Extractors Now'}</span>
+              </button>
+            </div>
+          </div>
+          <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
+            {settings.extractor_last_update
+              ? `Last auto-update (${new Date(settings.extractor_last_update).toLocaleString()}): ${settings.extractor_last_update_summary || 'Checked extractors'}`
+              : 'Automatically keeps yt-dlp, spotdl, and gallery-dl updated via grab and background scheduler every 10–30 days.'}
           </div>
         </div>
       </section>

@@ -1,7 +1,7 @@
-# MediaGrabber `v2.1` (Full Stable Release) — Main Handoff & Deployment Guide
+# MediaGrabber `v2.1.1` (Maintenance & Reliability Release) — Main Handoff & Deployment Guide
 
 ## Summary
-**MediaGrabber `v2.1`** is the full stable release on the **`mediagrabber`** branch (`https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1`) and is live on npm as **`mediagrabber@2.1.0`** (`https://www.npmjs.com/package/mediagrabber`). It unifies **YouTube (`yt-dlp`)**, **Spotify (`spotdl`)**, and **Instagram / TikTok / X (`gallery-dl`)** behind one self-hosted Web UI and CLI across **Windows 10**, **Windows 11**, and **Linux (Ubuntu / Debian / Proxmox LXC)**, with **clean first-run Admin onboarding**, **Keyboard Shortcuts**, **mandatory downloader installation (`yt-dlp`, `spotdl`, `gallery-dl`, `ffmpeg`)**, **public npm CLI (`mediagrabber`)**, **Standalone `.exe` / Linux binaries**, **Unified Release Zip (`mediagrabber-v2.1.zip`)**, and **Ubuntu App Store (`Snap` + `.deb`)** distribution.
+**MediaGrabber `v2.1.1`** (GitHub tag **`v2.1.1`** / folder & project name **`mediagrabber-v2.1.1`** / archive **`mediagrabber-v2.1.1.zip`**) updates the **`mediagrabber`** branch (`https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1`), npm **`mediagrabber@2.1.1`**, Ubuntu Snap **`mediagrabber` `2.1.1`**, and Ubuntu/Debian **`mediagrabber_2.1.1_amd64.deb`**. It fixes the end-to-end download pipeline across **YouTube (`yt-dlp`)**, **Spotify (`spotdl`)**, and **Instagram / TikTok / X (`gallery-dl`)** and adds configurable **10–30 day automatic updates** for all three extractors inside `grab`, `grab.ps1`, Snap, and the background scheduler.
 
 ---
 
@@ -9,8 +9,8 @@
 
 | Platform | Fast CLI (`npm` / `npx`) | Standalone Binary (No Node) | Automated Installer (`Git` / `.zip`) | Native Linux Store / Package |
 | --- | --- | --- | --- | --- |
-| **Windows 10 & 11** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-win-x64.exe` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)) | `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask` | — |
-| **Linux (Ubuntu / Debian / LXC)** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-linux-x64` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)) | `sudo bash deploy/install-linux.sh --stable` | **Snap** (`mediagrabber`) & **`.deb`** (`build-deb.sh`) |
+| **Windows 10 & 11** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-win-x64.exe` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1)) | `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask` | — |
+| **Linux (Ubuntu / Debian / LXC)** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-linux-x64` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1)) | `sudo bash deploy/install-linux.sh --stable` | **[Snap Store](https://snapcraft.io/mediagrabber)** (`sudo snap install mediagrabber`) & **`mediagrabber_2.1.1_amd64.deb`** |
 
 > **Mandatory Media Engines**: On every platform, **FFmpeg**, **`yt-dlp`**, **`spotdl`**, and **`gallery-dl`** are required (`ffmpeg` + Python extractors). The automated Windows (`install-windows.ps1`), Linux (`install-linux.sh`), `.deb` (`postinst`), and Snap installers handle all of these automatically; for standalone binary or npm installs, install FFmpeg + Python extractors first using the one-liners below.
 
@@ -18,7 +18,7 @@
 
 ## Windows 10 & Windows 11 — Download & Install Methods
 
-### Method 1: Global npm CLI or `npx` *(Live on npm: `mediagrabber@2.1.0`)*
+### Method 1: Global npm CLI or `npx` *(npm: `mediagrabber@2.1.1`)*
 Install mandatory media engines once, then install or launch MediaGrabber from anywhere:
 ```powershell
 winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements
@@ -40,17 +40,17 @@ npx mediagrabber --open
    winget install --id Python.Python.3.12 -e --accept-package-agreements --accept-source-agreements
    python -m pip install --upgrade pip yt-dlp spotdl gallery-dl
    ```
-2. Download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)** and launch it:
+2. Download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.1.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1)** and launch it:
    ```cmd
    mediagrabber-win-x64.exe --open
    # Or specify custom port and workspace directory:
    mediagrabber-win-x64.exe --port 3000 --data-dir "%LOCALAPPDATA%\MediaGrabber" --open
    ```
 
-### Method 3: Unified Release Zip (`mediagrabber-v2.1.zip` — Windows & Linux in One Archive)
-Download **`mediagrabber-v2.1.zip`** from **[GitHub Releases (`v2.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)** (or **Utilities → Server Manager → Download Bundle (.zip)**), extract to `C:\MediaGrabber`, and run the Windows installer:
+### Method 3: Unified Release Zip (`mediagrabber-v2.1.1.zip` — Windows & Linux in One Archive)
+Download **`mediagrabber-v2.1.1.zip`** from **[GitHub Releases (`v2.1.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1)** (or **Utilities → Server Manager → Download Bundle (.zip)**), extract to `C:\MediaGrabber`, and run the Windows installer:
 ```powershell
-Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.1.zip" -DestinationPath "C:\MediaGrabber" -Force
+Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.1.1.zip" -DestinationPath "C:\MediaGrabber" -Force
 cd C:\MediaGrabber
 Set-ExecutionPolicy -Scope Process Bypass
 .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
@@ -85,18 +85,18 @@ sudo bash deploy/install-linux.sh --stable
 ```
 *(Pass `--nightly` instead of `--stable` to track the `mediagrabber-nightly` branch.)*
 
-### Method 2: Unified Release Zip (`mediagrabber-v2.1.zip` via Download / SFTP & SSH)
-Download **`mediagrabber-v2.1.zip`** from GitHub Releases (or upload via SFTP to `~`), extract, and install:
+### Method 2: Unified Release Zip (`mediagrabber-v2.1.1.zip` via Download / SFTP & SSH)
+Download **`mediagrabber-v2.1.1.zip`** from GitHub Releases (or upload via SFTP to `~`), extract, and install:
 ```bash
-curl -fsSL -o ~/mediagrabber-v2.1.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.1/mediagrabber-v2.1.zip
-sudo unzip -o ~/mediagrabber-v2.1.zip -d /opt/mediagrabber && \
+curl -fsSL -o ~/mediagrabber-v2.1.1.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.1.1/mediagrabber-v2.1.1.zip
+sudo unzip -o ~/mediagrabber-v2.1.1.zip -d /opt/mediagrabber && \
 cd /opt/mediagrabber && \
 sudo bash deploy/install-linux.sh --stable && \
 sudo systemctl restart mediagrabber && \
 curl -s http://127.0.0.1:3000/healthz
 ```
 
-### Method 3: Global npm CLI or `npx` *(Live on npm: `mediagrabber@2.1.0`)*
+### Method 3: Global npm CLI or `npx` *(npm: `mediagrabber@2.1.1`)*
 Install mandatory system engines once, then install or run via npm:
 ```bash
 sudo apt update && sudo apt install -y ffmpeg jq python3 python3-pip
@@ -112,9 +112,9 @@ npx mediagrabber --open
 *(Customize workspace/port anytime: `MEDIAGRABBER_DATA_DIR=/var/lib/mediagrabber mediagrabber --port 3000`.)*
 
 ### Method 4: Standalone Linux Binary (`mediagrabber-linux-x64` — No Node.js Required)
-Install FFmpeg + Python extractors, then download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)**:
+Install FFmpeg + Python extractors, then download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.1.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1)**:
 ```bash
-curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.1/mediagrabber-linux-x64
+curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.1.1/mediagrabber-linux-x64
 chmod +x mediagrabber-linux-x64
 ./mediagrabber-linux-x64 --port 3000 --data-dir /var/lib/mediagrabber --open
 ```
@@ -124,52 +124,41 @@ Builds and installs a native `.deb` package with `systemd` service, `/usr/bin/me
 ```bash
 cd /opt/mediagrabber
 npm run build:deb
-sudo apt install -y ./dist-deb/mediagrabber_2.1.0_amd64.deb
+sudo apt install -y ./dist-deb/mediagrabber_2.1.1_amd64.deb
 ```
 
 ### Method 6: Ubuntu App Store (`Snap`)
+Install directly from **[Snapcraft (`https://snapcraft.io/mediagrabber`)](https://snapcraft.io/mediagrabber)**:
 ```bash
-# Install from Snap Store (once published):
 sudo snap install mediagrabber
 sudo snap connect mediagrabber:removable-media
 mediagrabber --open
 
 # Or build & publish locally via Snapcraft:
 sudo snap install snapcraft --classic
-snapcraft
-sudo snap install ./mediagrabber_2.1.0_amd64.snap --dangerous
+sg lxd -c "snapcraft clean && snapcraft pack"
+sudo snap install ./mediagrabber_2.1.1_amd64.snap --dangerous
 sudo snap connect mediagrabber:removable-media
-snapcraft login
-snapcraft upload --release=stable mediagrabber_2.1.0_amd64.snap
+export SNAPCRAFT_STORE_CREDENTIALS="$(cat ~/snapcraft.auth)"
+snapcraft upload --release=stable mediagrabber_2.1.1_amd64.snap
 ```
 
 ---
 
-## Complete Feature Inventory (`v2.0` → `v2.1`)
+## Complete Feature Inventory (`v2.0` → `v2.1.1`)
 
-### 1. New & Fixed in `v2.1` Final Release
-- **Clean First-Run Account Onboarding (Windows & Linux)**:
-  - Brand-new installations start with zero pre-seeded/hardcoded accounts, zero dummy media files, and an empty queue/history.
-  - Launching the Web UI for the first time automatically opens the **MediaGrabber Setup Wizard (Step 1: Admin Account)** so the installer creates their own administrator username and password cleanly (or uses the Auth screen's first-run **Create Administrator Account** form).
-  - Step 1 transitions directly to Step 2 (**Media Libraries**) without resetting the wizard when the admin session is created.
-  - Existing accounts on upgraded servers are always preserved untouched (`users.json`). *(Explicit demo seeding is opt-in only via `MEDIAGRABBER_DEMO_SEED=1`.)*
-- **Mandatory Media Extractors (`yt-dlp`, `spotdl`, `gallery-dl`, `ffmpeg`)**:
-  - `install-windows.ps1`, `install-linux.sh`, `build-deb.sh` (`postinst`), and `snapcraft.yaml` all mandatorily install and verify **`ffmpeg`**, **`yt-dlp`**, **`spotdl`**, and **`gallery-dl`** (plus **`jq`** on Linux), and **Utilities → Server Manager → Pre-Flight Health** marks all three extractors as **Required**.
-- **Global Keyboard Shortcuts & Shortcuts Reference Modal (`ShortcutsModal`)**:
-  - `/` or `Ctrl/Cmd + K`: Focus TopBar global search filter.
-  - `N`: Switch to Queue and focus the batch URL box.
-  - `Ctrl/Cmd + Enter` *(inside Queue URL box)*: Submit batch grab immediately.
-  - `1`–`4`: Switch between Queue, History, Utilities, and Settings (admin-only for `4`).
-  - `R`: Refresh Queue, History, and Storage metrics.
-  - `?`: Toggle Keyboard Shortcuts modal (also clickable in TopBar).
-  - `Esc`: Close the topmost open modal cleanly.
-  - Single-key shortcuts automatically ignore typing inside `input`, `textarea`, `select`, and `contentEditable` elements.
-- **Public npm CLI Package (`mediagrabber@2.1.0`)**:
-  - Live at `https://www.npmjs.com/package/mediagrabber` with MIT `LICENSE`, clean `files` allowlist, `bin: { "mediagrabber": "dist-server/server.cjs" }`, `prepublishOnly`, and executable Node shebang in `build:server`.
-  - Fixed global npm path resolution (`IS_COMPILED_CJS`, `PACKAGE_ROOT`, `BUNDLE_ROOT`) so `npm install -g mediagrabber` / `npx mediagrabber --open` works from any working directory.
-- **Ubuntu App Store (`Snap`) & `.deb` Packaging**:
-  - [`snap/snapcraft.yaml`](./snap/snapcraft.yaml) (`base: core22`, `confinement: strict`) bundling Node 22, FFmpeg, `jq`, `yt-dlp`, `spotdl`, `gallery-dl`, desktop app, `daemon`, and `grab` CLI, with `SNAP_USER_COMMON` / `SNAP_COMMON` storage detection.
-  - [`deploy/mediagrabber.desktop`](./deploy/mediagrabber.desktop) and [`deploy/build-deb.sh`](./deploy/build-deb.sh) (`npm run build:deb`) building installable Ubuntu/Debian `.deb` packages.
+### 1. New & Fixed in `v2.1.1` Release
+- **Automatic Extractor Updates (Every 10–30 Days)**:
+  - Integrated automatic update checks for **`yt-dlp`**, **`spotdl`**, and **`gallery-dl`** directly into `grab`, `grab.ps1`, Snap (`$SNAP_USER_COMMON/extractors/lib` writable overlay), and the Node server background scheduler.
+  - Configurable cadence between **10 and 30 days** (default **14 days**) in **Settings → Automatic Downloader Updates**, with lock-safe `.extractor-last-update` timestamp coordination across CLI/server and an **Update Extractors Now** trigger.
+- **End-to-End Download Pipeline Overhaul (`yt-dlp`, `spotdl`, `gallery-dl`, `grab`, `grab.ps1`, `server.ts`, Snap)**:
+  - **Permissions & Paths**: Unwritable `/media/*` and `/opt/navidrome/...` paths automatically fall back to writable workspace storage (`seedWorkspace()` also auto-heals existing `settings.json`), `grab` no longer hardcodes `/home/christopher`, honors `GRAB_STATE_DIR`/`GRAB_ARCHIVE_FILE`, and bundled `grab` takes priority over stale `/usr/local/bin/grab`.
+  - **YouTube / YT Music (`yt-dlp`)**: Added automatic Node.js `--js-runtimes` fallback (`GRAB_NODE_BIN`) alongside Deno, removed `--extractor-args "youtube:skip=hls,dash"`, removed stale `Chrome/120` User-Agent, added `/bv*+ba/b` format fallback, restricted `--ignore-errors` to playlist jobs, and added `node`/`python3` metadata fallbacks when `jq` is absent.
+  - **Spotify (`spotdl`)**: Added required `spotdl download` subcommand, migrated `{ext}` → `{output-ext}`, normalized numeric bitrates (`320` → `320k`) while skipping `--bitrate` for FLAC, fixed bash process-substitution exit code capture, and replaced `-mmin -2` with creation-marker tracking.
+  - **Social / Gallery (`gallery-dl`)**: Replaced invalid `yt-dlp`-style `%(...)s` default template with valid `{category}_{filename}.{extension}` syntax (auto-healing saved settings), removed `-mmin -2` so files with backdated server timestamps aren't skipped, added image/GIF/MOV preview extensions, and marked zero-output runs as `failed`.
+  - **Snap Packaging**: Rewrote Python extractor console script shebangs to `#!/usr/bin/env python3`, staged `python3-pip`, exported `GRAB_NODE_BIN="$SNAP/bin/node"`, and mounted `$SNAP_USER_COMMON/extractors/lib` ahead of read-only `$SNAP` paths for live extractor upgrades.
+- **Clean First-Run Account Onboarding & Keyboard Shortcuts**:
+  - Zero dummy accounts or sample files on fresh installs, instant 5-step Admin Setup Wizard, global keyboard shortcuts (`/` or `Ctrl/Cmd+K`, `N`, `Ctrl/Cmd+Enter`, `1`–`4`, `R`, `?`, `Esc`), and MIT-licensed npm/Snap/`.deb`/binary/`.zip` distribution.
 
 ### 2. Core & Downloader Features (`v2.1-pre1` + `v2.1-pre2`)
 - **Live SSE Log Streaming (`GET /api/log/:jobId/stream`)**: Real-time `EventSource` terminal stream with `LIVE STREAM` badge, keepalive pings, and Auto-scroll toggle.
@@ -206,35 +195,53 @@ snapcraft upload --release=stable mediagrabber_2.1.0_amd64.snap
 
 ---
 
-## Maintainer Sync & Release Reference (`v2.1`)
+## Maintainer Sync & Release Reference (`v2.1.1`)
 
-If updating the **`mediagrabber`** branch, release notes, or release assets on GitHub from `/opt/mediagrabber`:
+Recommended release names:
+- **Project / App Name**: `MediaGrabber v2.1.1` (folder: `mediagrabber-v2.1.1`)
+- **GitHub Tag & Release Title**: `v2.1.1` — `MediaGrabber v2.1.1 (Download Fixes & Extractor Auto-Updates)`
+- **Unified Release Zip**: `mediagrabber-v2.1.1.zip`
+- **Ubuntu / Debian `.deb`**: `mediagrabber_2.1.1_amd64.deb`
+- **Ubuntu Snap**: `mediagrabber_2.1.1_amd64.snap`
+- **npm Package**: `mediagrabber@2.1.1`
+
+If updating the **`mediagrabber`** branch, GitHub Release, npm, and Snap Store from `/opt/mediagrabber`:
 
 ```bash
 cd /opt/mediagrabber
 sudo chown -R "$USER:$USER" /opt/mediagrabber
 git checkout mediagrabber
 git add -A
-git commit -m "Update MediaGrabber v2.1 handoff and download docs"
-git push --force-with-lease origin mediagrabber
-git tag -f -a v2.1 -m "MediaGrabber v2.1 Full Stable Release"
-git push -f origin v2.1
+git commit -m "Release MediaGrabber v2.1.1 (download pipeline fixes & 10-30d extractor auto-updates)"
+git push origin mediagrabber
+git tag -f -a v2.1.1 -m "MediaGrabber v2.1.1"
+git push -f origin v2.1.1
 
-gh release edit v2.1 \
-  --title "MediaGrabber v2.1 (Full Stable Release)" \
+# Optional: publish updated npm & Snap builds
+npm run build && npm run build:server
+npm publish --access public --otp=123456
+sg lxd -c "snapcraft clean && snapcraft pack"
+export SNAPCRAFT_STORE_CREDENTIALS="$(cat ~/snapcraft.auth)"
+snapcraft upload --release=stable mediagrabber_2.1.1_amd64.snap
+
+gh release create v2.1.1 \
+  ./mediagrabber-v2.1.1.zip \
+  ./dist-deb/mediagrabber_2.1.1_amd64.deb \
+  --title "MediaGrabber v2.1.1" \
   --notes-file HANDOFF.md
 ```
 
-*(Note: Pushing a `v*` tag triggers [`.github/workflows/build-binaries.yml`](./.github/workflows/build-binaries.yml), which builds and attaches `mediagrabber-win-x64.exe`, `mediagrabber-linux-x64`, and the unified `mediagrabber-v2.1.zip` directly to the release. To publish a follow-up npm patch version, bump `"version"` in `package.json` and run `npm publish --access public --otp=123456`.)*
+*(Note: Pushing the `v2.1.1` tag also triggers [`.github/workflows/build-binaries.yml`](./.github/workflows/build-binaries.yml), which automatically builds and attaches `mediagrabber-win-x64.exe`, `mediagrabber-linux-x64`, and `mediagrabber-v2.1.1.zip` to the GitHub Release.)*
 
 ---
 
 ## Distribution & Repository Links
 - **GitHub Repository**: `https://github.com/ai-mayhemyt/mediagrabber`
-- **Full Release Branch**: `mediagrabber` (target for **`v2.1`**)
+- **Full Release Branch**: `mediagrabber` (target for **`v2.1.1`**)
 - **Nightly Branch**: `mediagrabber-nightly`
-- **GitHub Release (`v2.1`)**: `https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1`
-- **npm Package (`mediagrabber@2.1.0`)**: `https://www.npmjs.com/package/mediagrabber`
+- **GitHub Release (`v2.1.1`)**: `https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1.1`
+- **npm Package (`mediagrabber@2.1.1`)**: `https://www.npmjs.com/package/mediagrabber`
 - **Companion Jellyfin Plugin**: `https://github.com/ai-mayhemyt/MediaGrabber-Jellyfin-Edition`
-- **Ubuntu App Store (Snap)**: `mediagrabber` (`snap/snapcraft.yaml`)
-- **Debian/Ubuntu Package**: `deploy/build-deb.sh` → `dist-deb/mediagrabber_2.1.0_<arch>.deb`
+- **Ubuntu App Store (Snap)**: `https://snapcraft.io/mediagrabber` (`snap/snapcraft.yaml`)
+- **Debian/Ubuntu Package**: `deploy/build-deb.sh` → `dist-deb/mediagrabber_2.1.1_<arch>.deb`
+

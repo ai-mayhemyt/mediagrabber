@@ -1,60 +1,339 @@
 #!/bin/bash
 # =====================================================
-# MediaGrabber v33.2 – Standalone Grab Wrapper Script
+# MediaGrabber v2.1 – Standalone Grab Wrapper Script
 # =====================================================
 
-export HOME="${HOME:-/home/christopher}"
-export XDG_CACHE_HOME="/tmp/mediagrabber-cache"
+if [ -z "${HOME:-}" ]; then
+    HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)"
+    export HOME="${HOME:-/tmp}"
+fi
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/mediagrabber-cache}"
 export PYTHONUNBUFFERED=1
-export LANG=en_US.UTF-8
+export LANG="${LANG:-en_US.UTF-8}"
 
 if [ -d "$HOME/.deno/bin" ]; then
     export PATH="$HOME/.deno/bin:$PATH"
 fi
+if [ -d "$HOME/.local/bin" ]; then
+    export PATH="$HOME/.local/bin:$PATH"
+fi
 
-CONFIG_DIR="$HOME/.mediagrabber"
-ARCHIVE_FILE="$CONFIG_DIR/archive.txt"
+is_dir_writable() {
+    local d="$1"
+    [ -n "$d" ] || return 1
+    if [ -d "$d" ]; then
+        [ -w "$d" ]
+        return $?
+    fi
+    local cur="$d"
+    while [ "$cur" != "/" ] && [ ! -e "$cur" ]; do
+        cur="$(dirname "$cur")"
+    done
+    [ -d "$cur" ] && [ -w "$cur" ]
+}
 
-YT_DIR="${GRAB_YT_DIR:-/media/YouTube}"
-MUSIC_DIR="${GRAB_MUSIC_DIR:-/opt/navidrome/music/navidrome/music}"
-GALLERY_DIR="${GRAB_GALLERY_DIR:-/media/Gallery}"
+DEFAULT_DATA_DIR="${SNAP_USER_COMMON:-${SNAP_COMMON:-${SNAP_USER_DATA:-$HOME/.local/share/mediagrabber}}}"
+EXTRACTOR_OVERLAY_LIB="$DEFAULT_DATA_DIR/extractors/lib"
+if [ -n "${SNAP:-}" ]; then
+    for snap_bin in "$SNAP/usr/bin" "$SNAP/bin"; do
+        [ -d "$snap_bin" ] && export PATH="$snap_bin:$PATH"
+    done
+    for arch_dir in x86_64-linux-gnu aarch64-linux-gnu arm-linux-gnueabihf; do
+        for lib_dir in \
+            "$SNAP/usr/lib/$arch_dir" \
+            "$SNAP/usr/lib/$arch_dir/pulseaudio" \
+            "$SNAP/usr/lib/$arch_dir/blas" \
+            "$SNAP/usr/lib/$arch_dir/lapack" \
+            "$SNAP/lib/$arch_dir"; do
+            [ -d "$lib_dir" ] && export LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        done
+    done
+fi
+if [ -d "$EXTRACTOR_OVERLAY_LIB/bin" ]; then
+    export PATH="$EXTRACTOR_OVERLAY_LIB/bin:$PATH"
+fi
+if [ -d "$EXTRACTOR_OVERLAY_LIB" ]; then
+    export PYTHONPATH="$EXTRACTOR_OVERLAY_LIB${PYTHONPATH:+:$PYTHONPATH}"
+fi
+CONFIG_DIR="${GRAB_STATE_DIR:-$HOME/.mediagrabber}"
+ARCHIVE_FILE="${GRAB_ARCHIVE_FILE:-$CONFIG_DIR/archive.txt}"
+
+if [ -n "${GRAB_YT_DIR:-}" ]; then
+    YT_DIR="$GRAB_YT_DIR"
+elif is_dir_writable "/media/YouTube"; then
+    YT_DIR="/media/YouTube"
+else
+    YT_DIR="$DEFAULT_DATA_DIR/YouTube"
+fi
+
+if [ -n "${GRAB_MUSIC_DIR:-}" ]; then
+    MUSIC_DIR="$GRAB_MUSIC_DIR"
+elif is_dir_writable "/opt/navidrome/music/navidrome/music"; then
+    MUSIC_DIR="/opt/navidrome/music/navidrome/music"
+else
+    MUSIC_DIR="$DEFAULT_DATA_DIR/Music"
+fi
+
+if [ -n "${GRAB_GALLERY_DIR:-}" ]; then
+    GALLERY_DIR="$GRAB_GALLERY_DIR"
+elif is_dir_writable "/media/Gallery"; then
+    GALLERY_DIR="/media/Gallery"
+else
+    GALLERY_DIR="$DEFAULT_DATA_DIR/Gallery"
+fi
+
 COOKIES_YOUTUBE="${GRAB_COOKIES_YOUTUBE:-}"
 COOKIES_GALLERY="${GRAB_COOKIES_GALLERY:-}"
 
 TEMP_DIR="${GRAB_OUTPUT_DIR:-/tmp/mediagrabber/$$}"
-mkdir -p "$TEMP_DIR"
+mkdir -p "$TEMP_DIR" || {
+    echo "❌ Failed to create temporary working directory: $TEMP_DIR"
+    exit 1
+}
 
-URL="$1"
+URL="${1:-}"
 CLEAN_URL="$(printf "%s" "$URL" | tr -d '\r\n\t' | sed -e 's/[[:space:]]//g' -e 's/[^[:print:]]//g')"
 
 log() { echo "[$(date +%H:%M:%S)] $1"; }
 
-# ---------- Tool resolution ----------
-YT_DLP="$(command -v yt-dlp 2>/dev/null || true)"
-[ -z "$YT_DLP" ] && [ -x "$HOME/.local/bin/yt-dlp" ] && YT_DLP="$HOME/.local/bin/yt-dlp"
-[ -z "$YT_DLP" ] && YT_DLP="yt-dlp"
-
-SPOTDL="$(command -v spotdl 2>/dev/null || true)"
-[ -z "$SPOTDL" ] && [ -x "$HOME/.local/bin/spotdl" ] && SPOTDL="$HOME/.local/bin/spotdl"
-[ -z "$SPOTDL" ] && SPOTDL="spotdl"
-
-GALLERY="$(command -v gallery-dl 2>/dev/null || true)"
-[ -z "$GALLERY" ] && [ -x "$HOME/.local/bin/gallery-dl" ] && GALLERY="$HOME/.local/bin/gallery-dl"
-[ -z "$GALLERY" ] && GALLERY="gallery-dl"
-
-if command -v deno >/dev/null; then
-    DENO_PATH=$(which deno)
-else
-    DENO_PATH="/home/christopher/.deno/bin/deno"
+if [ -z "$CLEAN_URL" ]; then
+    log "❌ No URL provided."
+    exit 1
 fi
 
-# ---------- Permissions ----------
-mkdir -p "$CONFIG_DIR" "$YT_DIR" "$MUSIC_DIR" "$GALLERY_DIR"
-touch "$ARCHIVE_FILE"
+# ---------- Tool resolution ----------
+resolve_tool() {
+    local name="$1"
+    local found=""
+    found="$(command -v "$name" 2>/dev/null || true)"
+    [ -n "$found" ] && [ ! -d "$found" ] && [ -x "$found" ] && echo "$found" && return 0
+    for dir in \
+        "$EXTRACTOR_OVERLAY_LIB/bin" \
+        "$HOME/.local/bin" \
+        "/opt/mediagrabber/.venv/bin" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/.venv/bin" \
+        "${SNAP:+$SNAP/usr/bin}" \
+        "${SNAP:+$SNAP/bin}" \
+        "/usr/local/bin" \
+        "/usr/bin" \
+        "/bin" \
+        "/snap/bin" \
+        "/opt/homebrew/bin" \
+        "/home/linuxbrew/.linuxbrew/bin" \
+        "/usr/local/sbin" \
+        "/usr/sbin" \
+        "/sbin"; do
+        if [ -n "$dir" ] && [ ! -d "$dir/$name" ] && [ -x "$dir/$name" ]; then
+            echo "$dir/$name"
+            return 0
+        fi
+    done
+    return 1
+}
+
+FFMPEG_PATH=""
+if [ -n "${GRAB_FFMPEG_BIN:-}" ] && [ ! -d "${GRAB_FFMPEG_BIN}" ] && [ -x "${GRAB_FFMPEG_BIN}" ]; then
+    FFMPEG_PATH="$GRAB_FFMPEG_BIN"
+else
+    FFMPEG_PATH="$(resolve_tool ffmpeg || true)"
+fi
+FFPROBE_PATH=""
+if [ -n "${GRAB_FFPROBE_BIN:-}" ] && [ ! -d "${GRAB_FFPROBE_BIN}" ] && [ -x "${GRAB_FFPROBE_BIN}" ]; then
+    FFPROBE_PATH="$GRAB_FFPROBE_BIN"
+else
+    FFPROBE_PATH="$(resolve_tool ffprobe || true)"
+fi
+FFMPEG_LOC=""
+if [ -n "$FFPROBE_PATH" ]; then
+    FFPROBE_DIR="$(dirname "$FFPROBE_PATH")"
+    export PATH="$FFPROBE_DIR:$PATH"
+fi
+if [ -n "$FFMPEG_PATH" ]; then
+    FFMPEG_DIR="$(dirname "$FFMPEG_PATH")"
+    export PATH="$FFMPEG_DIR:$PATH"
+    if [ -n "$FFPROBE_PATH" ] && [ "$(dirname "$FFPROBE_PATH")" = "$FFMPEG_DIR" ]; then
+        FFMPEG_LOC="$FFMPEG_DIR"
+    else
+        FFMPEG_LOC="$FFMPEG_PATH"
+    fi
+fi
+
+YT_DLP="$(resolve_tool yt-dlp || true)"
+SPOTDL="$(resolve_tool spotdl || true)"
+GALLERY="$(resolve_tool gallery-dl || true)"
+
+DENO_PATH="$(resolve_tool deno || true)"
+if [ -z "$DENO_PATH" ] && [ -x "$HOME/.deno/bin/deno" ]; then
+    DENO_PATH="$HOME/.deno/bin/deno"
+fi
+
+NODE_PATH=""
+if [ -n "${GRAB_NODE_BIN:-}" ] && [ -x "$GRAB_NODE_BIN" ]; then
+    NODE_PATH="$GRAB_NODE_BIN"
+else
+    NODE_PATH="$(resolve_tool node || true)"
+fi
+
+# ---------- Permissions / Archive ----------
+ARCHIVE_DIR="$(dirname "$ARCHIVE_FILE")"
+mkdir -p "$CONFIG_DIR" "$ARCHIVE_DIR" || {
+    log "❌ Cannot create state directory: $ARCHIVE_DIR"
+    exit 1
+}
+touch "$ARCHIVE_FILE" || {
+    log "❌ Cannot write download archive: $ARCHIVE_FILE"
+    exit 1
+}
+
+# ---------- Scheduled Auto-Update (yt-dlp, spotdl, gallery-dl every 10-30 days) ----------
+run_with_timeout() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 45 "$@"
+    else
+        "$@"
+    fi
+}
+
+pip_upgrade_pkg() {
+    local py="$1"
+    local pkg="$2"
+    if [ -n "${SNAP:-}" ]; then
+        mkdir -p "$EXTRACTOR_OVERLAY_LIB" 2>/dev/null || return 1
+        if run_with_timeout "$py" -m pip install --no-cache-dir --quiet --upgrade --target="$EXTRACTOR_OVERLAY_LIB" "$pkg" 2>&1; then
+            if [ -f "$EXTRACTOR_OVERLAY_LIB/bin/$pkg" ]; then
+                sed -i '1s|^#!.*python.*|#!/usr/bin/env python3|' "$EXTRACTOR_OVERLAY_LIB/bin/$pkg" 2>/dev/null || true
+                chmod 755 "$EXTRACTOR_OVERLAY_LIB/bin/$pkg" 2>/dev/null || true
+            fi
+            return 0
+        fi
+        return 1
+    fi
+    if run_with_timeout "$py" -m pip install --user --quiet --upgrade "$pkg" >/dev/null 2>&1; then
+        return 0
+    fi
+    run_with_timeout "$py" -m pip install --user --break-system-packages --quiet --upgrade "$pkg" >/dev/null 2>&1
+}
+
+maybe_auto_update_extractors() {
+    local enabled="${GRAB_AUTO_UPDATE_TOOLS:-true}"
+    [ "$enabled" = "true" ] || return 0
+
+    local days="${GRAB_UPDATE_INTERVAL_DAYS:-14}"
+    if ! [[ "$days" =~ ^[0-9]+$ ]]; then
+        days=14
+    fi
+    [ "$days" -lt 10 ] && days=10
+    [ "$days" -gt 30 ] && days=30
+
+    local interval_sec=$((days * 86400))
+    local stamp_file="$CONFIG_DIR/.extractor-last-update"
+    local lock_dir="$CONFIG_DIR/.extractor-update.lock"
+    local now_ts
+    now_ts="$(date +%s)"
+
+    local last_ts=0
+    if [ -f "$stamp_file" ]; then
+        local raw_ts
+        raw_ts="$(tr -cd '0-9' < "$stamp_file" 2>/dev/null || true)"
+        [ -n "$raw_ts" ] && last_ts="$raw_ts"
+    fi
+
+    if [ "$last_ts" -gt 0 ] && [ $((now_ts - last_ts)) -lt "$interval_sec" ]; then
+        return 0
+    fi
+
+    # Recover stale lock older than 10 minutes
+    if [ -d "$lock_dir" ] && [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null || true)" ]; then
+        rmdir "$lock_dir" 2>/dev/null || rm -rf "$lock_dir" 2>/dev/null || true
+    fi
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        return 0
+    fi
+
+    printf "%s\n" "$now_ts" > "$stamp_file" 2>/dev/null || true
+    log "🔄 Checking automatic extractor updates (every ${days} days: yt-dlp, spotdl, gallery-dl)..."
+
+    local venv_pip=""
+    local script_venv_pip
+    script_venv_pip="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/.venv/bin/pip"
+    for cand in \
+        "${YT_DLP:+$(dirname "$YT_DLP")/pip}" \
+        "${SPOTDL:+$(dirname "$SPOTDL")/pip}" \
+        "${GALLERY:+$(dirname "$GALLERY")/pip}" \
+        "/opt/mediagrabber/.venv/bin/pip" \
+        "$script_venv_pip"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && [ -w "$(dirname "$cand")" ]; then
+            venv_pip="$cand"
+            break
+        fi
+    done
+
+    local updated_list=()
+    local py_bin
+    py_bin="$(resolve_tool python3 || resolve_tool python || true)"
+
+    if [ -n "$venv_pip" ]; then
+        for pkg in yt-dlp spotdl gallery-dl; do
+            if run_with_timeout "$venv_pip" install --quiet --upgrade "$pkg" >/dev/null 2>&1; then
+                updated_list+=("$pkg")
+            fi
+        done
+    else
+        # 1) yt-dlp: try self-update if writable outside /snap, else pip
+        if [ -n "$YT_DLP" ] && [ -w "$YT_DLP" ] && [[ "$YT_DLP" != /snap/* ]]; then
+            local yt_u_out=""
+            local yt_u_rc=0
+            if yt_u_out="$(run_with_timeout "$YT_DLP" -U 2>&1)"; then
+                yt_u_rc=0
+            else
+                yt_u_rc=$?
+            fi
+            if [ "$yt_u_rc" -eq 0 ] && ! printf "%s" "$yt_u_out" | grep -qiE "installed .* via pip|package manager|cannot update|error"; then
+                updated_list+=("yt-dlp")
+            elif [ -n "$py_bin" ] && "$py_bin" -m pip --version >/dev/null 2>&1 && pip_upgrade_pkg "$py_bin" "yt-dlp"; then
+                updated_list+=("yt-dlp")
+            fi
+        elif [ -n "$py_bin" ] && "$py_bin" -m pip --version >/dev/null 2>&1 && pip_upgrade_pkg "$py_bin" "yt-dlp"; then
+            updated_list+=("yt-dlp")
+        fi
+
+        # 2) spotdl & gallery-dl via pip (writable overlay if inside Snap)
+        if [ -n "$py_bin" ] && "$py_bin" -m pip --version >/dev/null 2>&1; then
+            for pkg in spotdl gallery-dl; do
+                if pip_upgrade_pkg "$py_bin" "$pkg"; then
+                    updated_list+=("$pkg")
+                fi
+            done
+        elif [ -n "${SNAP:-}" ]; then
+            log "ℹ️ Snap sandbox does not expose pip; extractor updates are delivered via Snap Store."
+        fi
+    fi
+
+    if [ -d "$EXTRACTOR_OVERLAY_LIB/bin" ]; then
+        export PATH="$EXTRACTOR_OVERLAY_LIB/bin:$PATH"
+        export PYTHONPATH="$EXTRACTOR_OVERLAY_LIB${PYTHONPATH:+:$PYTHONPATH}"
+    fi
+    YT_DLP="$(resolve_tool yt-dlp || true)"
+    SPOTDL="$(resolve_tool spotdl || true)"
+    GALLERY="$(resolve_tool gallery-dl || true)"
+
+    local iso_now
+    iso_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ "${#updated_list[@]}" -gt 0 ]; then
+        log "EXTRACTOR_AUTO_UPDATED: $iso_now (Updated ${updated_list[*]})"
+    else
+        log "EXTRACTOR_AUTO_UPDATED: $iso_now (Checked yt-dlp, spotdl, gallery-dl)"
+    fi
+
+    rmdir "$lock_dir" 2>/dev/null || rm -rf "$lock_dir" 2>/dev/null || true
+}
+
+maybe_auto_update_extractors
 
 # ---------- Engine detection ----------
 detect_engine() {
     echo "$CLEAN_URL" | grep -qi "spotify.com" && echo "SPOTIFY" && return
+    echo "$CLEAN_URL" | grep -qi "music.youtube.com" && echo "YT MUSIC" && return
     echo "$CLEAN_URL" | grep -qiE "instagram\.com|tiktok\.com|twitter\.com|x\.com|reddit\.com|pinterest\.com" && echo "GALLERY" && return
     echo "YOUTUBE"
 }
@@ -66,9 +345,13 @@ log "🔗 URL → $CLEAN_URL"
 VIDEO_RES="${GRAB_VIDEO_RES:-1080}"
 AUDIO_FORMAT="${GRAB_AUDIO_FORMAT:-mp3}"
 AUDIO_BITRATE="${GRAB_AUDIO_BITRATE:-320k}"
+if [[ "$AUDIO_BITRATE" =~ ^[0-9]+$ ]]; then
+    AUDIO_BITRATE="${AUDIO_BITRATE}k"
+fi
 CONTAINER="${GRAB_CONTAINER:-mp4}"
 GENERATE_LRC="${GRAB_GENERATE_LRC:-false}"
 AUDIO_ONLY="${GRAB_AUDIO_ONLY:-false}"
+[ "$ENGINE" = "YT MUSIC" ] && AUDIO_ONLY="true"
 EMBED_SUBS="${GRAB_EMBED_SUBS:-false}"
 SPONSORBLOCK="${GRAB_SPONSORBLOCK:-false}"
 PLAYLIST_MODE="${GRAB_PLAYLIST:-false}"
@@ -86,94 +369,214 @@ sanitize_rel_template() {
 }
 
 YT_TEMPLATE="$(sanitize_rel_template "${GRAB_YT_TEMPLATE:-}" "%(title).150s.%(ext)s")"
-MUSIC_TEMPLATE="$(sanitize_rel_template "${GRAB_MUSIC_TEMPLATE:-}" "{artist}/{album}/{title}.{ext}")"
-GALLERY_TEMPLATE="$(sanitize_rel_template "${GRAB_GALLERY_TEMPLATE:-}" "%(title).100s-%(id)s.%(ext)s")"
+MUSIC_TEMPLATE="$(sanitize_rel_template "${GRAB_MUSIC_TEMPLATE:-}" "{artist}/{album}/{title}.{output-ext}")"
+MUSIC_TEMPLATE="${MUSIC_TEMPLATE//\{ext\}/\{output-ext\}}"
+GALLERY_TEMPLATE="$(sanitize_rel_template "${GRAB_GALLERY_TEMPLATE:-}" "{category}_{filename}.{extension}")"
+if [[ "$GALLERY_TEMPLATE" == *"%("* ]] || [[ "$GALLERY_TEMPLATE" != *"{"* ]]; then
+    GALLERY_TEMPLATE="{category}_{filename}.{extension}"
+fi
 
-log "⚙️  Video max: ${VIDEO_RES}p, Audio: $AUDIO_FORMAT ($AUDIO_BITRATE), Container: $CONTAINER, Audio-Only: $AUDIO_ONLY, Subtitles: $EMBED_SUBS, SponsorBlock: $SPONSORBLOCK, Playlist: $PLAYLIST_MODE${RATE_LIMIT:+, Limit: $RATE_LIMIT}"
+log "⚙️  Video max: ${VIDEO_RES}p, Audio: $AUDIO_FORMAT ($AUDIO_BITRATE), Container: $CONTAINER, Audio-Only: $AUDIO_ONLY, Subtitles: $EMBED_SUBS, SponsorBlock: $SPONSORBLOCK, Playlist: $PLAYLIST_MODE${RATE_LIMIT:+, Limit: $RATE_LIMIT}${FFMPEG_PATH:+, FFmpeg: $FFMPEG_PATH}"
 
 # ---------- SPOTIFY PIPELINE ----------
 if [ "$ENGINE" = "SPOTIFY" ]; then
-    log "🎧 Spotify → spotdl"
-    [ -z "$SPOTDL" ] && log "❌ spotdl not found" && exit 1
-    mkdir -p "$MUSIC_DIR"
-    OUTPUT_TEMPLATE="$MUSIC_DIR/$MUSIC_TEMPLATE"
-    CMD=("$SPOTDL" "$CLEAN_URL" --output "$OUTPUT_TEMPLATE" --format "$AUDIO_FORMAT" --simple-tui)
-    [ "$AUDIO_FORMAT" = "mp3" ] && CMD+=("--bitrate" "$AUDIO_BITRATE")
+    log "🎧 Spotify → spotdl (dest: $MUSIC_DIR)"
+    [ -z "$SPOTDL" ] && log "❌ spotdl not found in PATH" && exit 1
+    if [ -z "$FFMPEG_PATH" ]; then
+        log "❌ ffmpeg not found in PATH! Install ffmpeg (sudo apt install -y ffmpeg) for spotdl."
+        exit 1
+    fi
+    mkdir -p "$MUSIC_DIR" || {
+        log "❌ Cannot create or write to music directory: $MUSIC_DIR"
+        exit 1
+    }
+    if [ ! -w "$MUSIC_DIR" ]; then
+        log "❌ Music directory is not writable: $MUSIC_DIR"
+        exit 1
+    fi
+    cd "$TEMP_DIR" || exit 1
+
+    REL_MUSIC_TMPL="$MUSIC_TEMPLATE"
+    if [ "$FOLDER_STRUCTURE" = "flat" ] && [[ "$REL_MUSIC_TMPL" == *"/"* ]]; then
+        if [ "$REL_MUSIC_TMPL" = "{artist}/{album}/{title}.{output-ext}" ]; then
+            REL_MUSIC_TMPL="{artist} - {title}.{output-ext}"
+        else
+            REL_MUSIC_TMPL="${REL_MUSIC_TMPL##*/}"
+        fi
+    fi
+
+    OUTPUT_TEMPLATE="$MUSIC_DIR/$REL_MUSIC_TMPL"
+    CMD=("$SPOTDL" "download" "$CLEAN_URL" --output "$OUTPUT_TEMPLATE" --format "$AUDIO_FORMAT" --ffmpeg "$FFMPEG_PATH" --simple-tui)
+    [ "$AUDIO_FORMAT" != "flac" ] && CMD+=("--bitrate" "$AUDIO_BITRATE")
     [ "$GENERATE_LRC" = "true" ] && CMD+=("--generate-lrc")
     CMD+=("--max-retries" "5")
-    [ -n "$GRAB_EXTRA_SPOTIFY" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_SPOTIFY" && CMD+=("${EXTRA[@]}")
+    [ -n "${GRAB_EXTRA_SPOTIFY:-}" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_SPOTIFY" && CMD+=("${EXTRA[@]}")
+
+    # Place marker inside $MUSIC_DIR so SMB/NFS clock skew against /tmp cannot hide new tracks
+    START_MARKER="$MUSIC_DIR/.mg_spotdl_start_$$"
+    RC_FILE="$TEMP_DIR/.spotdl.rc"
+    if ! touch "$START_MARKER" 2>/dev/null; then
+        START_MARKER="$TEMP_DIR/.spotdl.start"
+        touch "$START_MARKER"
+    fi
+    rm -f "$RC_FILE"
 
     log "▶️ Running: ${CMD[*]}"
-    total_tracks=0; downloaded=0
+    total_tracks=0; downloaded=0; spotdl_skipped=0
     while IFS= read -r line; do
         echo "$line"
         if [[ "$line" =~ Downloading[[:space:]]+track[[:space:]]+([0-9]+)[[:space:]]+of[[:space:]]+([0-9]+) ]]; then
             downloaded="${BASH_REMATCH[1]}"; total_tracks="${BASH_REMATCH[2]}"
-            [ $total_tracks -gt 0 ] && log "PROGRESS: $downloaded/$total_tracks ($((downloaded*100/total_tracks))%)"
+            [ "$total_tracks" -gt 0 ] && log "PROGRESS: $downloaded/$total_tracks ($((downloaded*100/total_tracks))%)"
         fi
-    done < <("${CMD[@]}" 2>&1)
-    EXIT_CODE=$?
+        if [[ "$line" =~ Skipping[[:space:]]+.*\(file[[:space:]]+already[[:space:]]+exists\) ]]; then
+            spotdl_skipped=1
+        fi
+    done < <( "${CMD[@]}" 2>&1; echo $? > "$RC_FILE" )
+    EXIT_CODE="$(cat "$RC_FILE" 2>/dev/null || echo 1)"
 
-    if [ $EXIT_CODE -eq 0 ]; then
-        latest_file=$(find "$MUSIC_DIR" -type f \( -name "*.mp3" -o -name "*.flac" -o -name "*.m4a" -o -name "*.opus" \) -mmin -2 2>/dev/null | head -1)
-        [ -n "$latest_file" ] && log "FINAL_FILE: $latest_file"
+    if [ "$EXIT_CODE" -eq 0 ]; then
+        latest_file="$(find "$MUSIC_DIR" -type f \( -name "*.mp3" -o -name "*.flac" -o -name "*.m4a" -o -name "*.opus" -o -name "*.ogg" -o -name "*.wav" -o -name "*.aac" \) -cnewer "$START_MARKER" -printf "%C@ %p\n" 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2- || true)"
+        if [ -z "$latest_file" ]; then
+            latest_file="$(find "$MUSIC_DIR" -type f \( -name "*.mp3" -o -name "*.flac" -o -name "*.m4a" -o -name "*.opus" -o -name "*.ogg" -o -name "*.wav" -o -name "*.aac" \) -newer "$START_MARKER" 2>/dev/null | head -1 || true)"
+        fi
+        rm -f "$START_MARKER" 2>/dev/null || true
+        if [ -n "$latest_file" ]; then
+            log "FINAL_FILE: $latest_file"
+        elif [ "$spotdl_skipped" -eq 1 ]; then
+            log "ℹ️ Track already exists in $MUSIC_DIR."
+        else
+            log "❌ spotdl exited 0 without creating a new audio file in $MUSIC_DIR."
+            exit 1
+        fi
+    else
+        rm -f "$START_MARKER" 2>/dev/null || true
     fi
-    exit $EXIT_CODE
+    exit "$EXIT_CODE"
 fi
 
 # ---------- GALLERY PIPELINE ----------
 if [ "$ENGINE" = "GALLERY" ]; then
-    log "🖼 Gallery → gallery-dl"
-    [ -z "$GALLERY" ] && log "❌ gallery-dl not found" && exit 1
+    log "🖼 Gallery → gallery-dl (dest: $GALLERY_DIR)"
+    [ -z "$GALLERY" ] && log "❌ gallery-dl not found in PATH" && exit 1
+    mkdir -p "$GALLERY_DIR" || {
+        log "❌ Cannot create or write to gallery directory: $GALLERY_DIR"
+        exit 1
+    }
+    if [ ! -w "$GALLERY_DIR" ]; then
+        log "❌ Gallery directory is not writable: $GALLERY_DIR"
+        exit 1
+    fi
     cd "$TEMP_DIR" || exit 1
-    GALLERY_FILE_TMPL="${GALLERY_TEMPLATE##*/}"
-    [ -z "$GALLERY_FILE_TMPL" ] && GALLERY_FILE_TMPL="%(title).100s-%(id)s.%(ext)s"
+    GALLERY_SUBDIR=""
+    GALLERY_FILE_TMPL="$GALLERY_TEMPLATE"
+    if [[ "$GALLERY_TEMPLATE" == *"/"* ]]; then
+        GALLERY_SUBDIR="${GALLERY_TEMPLATE%/*}"
+        GALLERY_FILE_TMPL="${GALLERY_TEMPLATE##*/}"
+    fi
+    if [ -z "$GALLERY_FILE_TMPL" ] || [[ "$GALLERY_FILE_TMPL" == *"%("* ]] || [[ "$GALLERY_FILE_TMPL" != *"{"* ]]; then
+        GALLERY_FILE_TMPL="{category}_{filename}.{extension}"
+    fi
     CMD=("$GALLERY" "$CLEAN_URL" --directory "./" --filename "$GALLERY_FILE_TMPL")
     [ -n "$RATE_LIMIT" ] && CMD+=("--limit-rate" "$RATE_LIMIT")
     [ -n "$COOKIES_GALLERY" ] && [ -f "$COOKIES_GALLERY" ] && CMD+=("--cookies" "$COOKIES_GALLERY")
-    [ -n "$GRAB_EXTRA_GALLERY" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_GALLERY" && CMD+=("${EXTRA[@]}")
+    [ -n "${GRAB_EXTRA_GALLERY:-}" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_GALLERY" && CMD+=("${EXTRA[@]}")
 
     log "▶️ Running: ${CMD[*]}"
-    "${CMD[@]}"
+    "${CMD[@]}" 2>&1
     EXIT_CODE=$?
 
-    if [ $EXIT_CODE -eq 0 ]; then
-        latest_file=$(find . -type f -mmin -2 2>/dev/null | head -1)
-        if [ -n "$latest_file" ]; then
+    if [ "$EXIT_CODE" -eq 0 ]; then
+        if [ "$FOLDER_STRUCTURE" = "flat" ]; then
+            final_dir="$GALLERY_DIR"
+        elif [ -n "$GALLERY_SUBDIR" ] && [[ "$GALLERY_SUBDIR" != *"{"* ]]; then
+            final_dir="$GALLERY_DIR/$GALLERY_SUBDIR"
+        else
             final_dir="$GALLERY_DIR/Unsorted"
-            [ "$FOLDER_STRUCTURE" = "flat" ] && final_dir="$GALLERY_DIR"
-            mkdir -p "$final_dir"
-            filename=$(basename "$latest_file")
-            if mv "$latest_file" "$final_dir/$filename"; then
-                log "FINAL_FILE: $final_dir/$filename"
+        fi
+        mkdir -p "$final_dir" || {
+            log "❌ Cannot create target gallery folder: $final_dir"
+            exit 1
+        }
+
+        primary_file=""
+        fallback_file=""
+        while IFS= read -r -d '' rel_file; do
+            clean_rel="${rel_file#./}"
+            filename="$(basename "$clean_rel")"
+            dest="$final_dir/$filename"
+            if [ -e "$dest" ]; then
+                stem="${filename%.*}"
+                ext="${filename##*.}"
+                if [ "$stem" != "$ext" ]; then
+                    dest="$final_dir/${stem}_$(date +%s).${ext}"
+                fi
             fi
+            if ! mv "$rel_file" "$dest"; then
+                log "❌ Failed to move downloaded file to $dest"
+                exit 1
+            fi
+            lower_name="$(printf "%s" "$filename" | tr '[:upper:]' '[:lower:]')"
+            case "$lower_name" in
+                *.mp4|*.mkv|*.webm|*.mov|*.m4v)
+                    [ -z "$primary_file" ] && primary_file="$dest"
+                    ;;
+                *.jpg|*.jpeg|*.png|*.webp|*.gif)
+                    [ -z "$fallback_file" ] && fallback_file="$dest"
+                    ;;
+                *)
+                    [ -z "$fallback_file" ] && fallback_file="$dest"
+                    ;;
+            esac
+        done < <(find . -type f ! -name '.*' ! -name '*.part' ! -name '*.ytdl' -print0 2>/dev/null)
+
+        final_pick="${primary_file:-$fallback_file}"
+        if [ -n "$final_pick" ]; then
+            log "FINAL_FILE: $final_pick"
+        else
+            log "❌ gallery-dl finished with 0 downloaded files."
+            exit 1
         fi
     fi
-    exit $EXIT_CODE
+    exit "$EXIT_CODE"
 fi
 
 # ---------- YOUTUBE PIPELINE ----------
 log "📺 YouTube → yt-dlp"
-cd "$TEMP_DIR" || exit 1
-[ -z "$YT_DLP" ] && log "❌ yt-dlp not found" && exit 1
+[ -z "$YT_DLP" ] && log "❌ yt-dlp not found in PATH" && exit 1
 
 if [ "$AUDIO_ONLY" = "true" ]; then
-    USE_MUSIC_DIR=true
     OUTPUT_BASE="$MUSIC_DIR"
 else
-    USE_MUSIC_DIR=false
     OUTPUT_BASE="$YT_DIR"
 fi
+log "📂 Target folder → $OUTPUT_BASE"
+
+mkdir -p "$OUTPUT_BASE" || {
+    log "❌ Cannot create or write to output directory: $OUTPUT_BASE"
+    exit 1
+}
+if [ ! -w "$OUTPUT_BASE" ]; then
+    log "❌ Output directory is not writable: $OUTPUT_BASE"
+    exit 1
+fi
+
+cd "$TEMP_DIR" || exit 1
 
 CMD=(
-    "$YT_DLP" --no-mtime --no-part --ignore-errors --continue --no-overwrites
+    "$YT_DLP" --newline --no-mtime --no-part --continue --no-overwrites
     --download-archive "$ARCHIVE_FILE"
     --write-info-json --write-thumbnail --embed-metadata
     --concurrent-fragments 4 --geo-bypass
-    --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    --extractor-args "youtube:skip=hls,dash"
     --retries 10 --fragment-retries 10
 )
+
+if [ -n "$FFMPEG_LOC" ]; then
+    CMD+=("--ffmpeg-location" "$FFMPEG_LOC")
+else
+    log "❌ ffmpeg not found in PATH! Install ffmpeg (sudo apt install -y ffmpeg) so video/audio merging and metadata work."
+    exit 1
+fi
 
 if [ -n "$RATE_LIMIT" ]; then
     CMD+=("--limit-rate" "$RATE_LIMIT")
@@ -183,12 +586,14 @@ if [ -n "$COOKIES_YOUTUBE" ] && [ -f "$COOKIES_YOUTUBE" ]; then
     CMD+=("--cookies" "$COOKIES_YOUTUBE")
 fi
 
-if [ -x "$DENO_PATH" ]; then
+if [ -n "$DENO_PATH" ] && [ -x "$DENO_PATH" ]; then
     CMD+=("--js-runtimes" "deno:$DENO_PATH" "--remote-components" "ejs:github")
+elif [ -n "$NODE_PATH" ] && [ -x "$NODE_PATH" ]; then
+    CMD+=("--js-runtimes" "node:$NODE_PATH" "--remote-components" "ejs:github")
 fi
 
 if [ "$PLAYLIST_MODE" = "true" ]; then
-    CMD+=("--yes-playlist")
+    CMD+=("--yes-playlist" "--ignore-errors")
 else
     CMD+=("--no-playlist")
 fi
@@ -205,80 +610,115 @@ if [ "$AUDIO_ONLY" = "true" ]; then
     CMD+=("--extract-audio" "--audio-format" "$AUDIO_FORMAT" "--audio-quality" "0")
     CMD+=("-o" "./$YT_TEMPLATE")
 else
-    CMD+=("-f" "bv*[height<=${VIDEO_RES}]+ba/b[height<=${VIDEO_RES}]")
+    CMD+=("-f" "bv*[height<=${VIDEO_RES}]+ba/b[height<=${VIDEO_RES}]/bv*+ba/b")
     CMD+=("--merge-output-format" "$CONTAINER")
     CMD+=("-o" "./$YT_TEMPLATE")
 fi
 
-[ -n "$GRAB_EXTRA_YT" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_YT" && CMD+=("${EXTRA[@]}")
+[ -n "${GRAB_EXTRA_YT:-}" ] && IFS=' ' read -ra EXTRA <<< "$GRAB_EXTRA_YT" && CMD+=("${EXTRA[@]}")
 CMD+=("$CLEAN_URL")
 
 log "▶️ Running: ${CMD[*]}"
-"${CMD[@]}"
+"${CMD[@]}" 2>&1
 EXIT_CODE=$?
 
-if [ $EXIT_CODE -eq 0 ]; then
+if [ "$EXIT_CODE" -eq 0 ]; then
     log "✅ Download complete, processing..."
-    VIDEO_FILE=""
     if [ "$AUDIO_ONLY" = "true" ]; then
-        for ext in mp3 flac m4a opus; do
-            found=$(find . -type f -name "*.$ext" -printf "%T@ %p\n" 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2- | sed 's/^\.\///')
-            [ -n "$found" ] && VIDEO_FILE="$found" && break
-        done
+        CANDIDATE_EXTS=("$AUDIO_FORMAT" mp3 flac m4a opus wav aac)
     else
-        for ext in mp4 mkv webm; do
-            found=$(find . -type f -name "*.$ext" -printf "%T@ %p\n" 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2- | sed 's/^\.\///')
-            [ -n "$found" ] && VIDEO_FILE="$found" && break
-        done
+        CANDIDATE_EXTS=("$CONTAINER" mp4 mkv webm mov m4v)
     fi
 
-    if [ -n "$VIDEO_FILE" ]; then
-        VIDEO_DIR="$(dirname "$VIDEO_FILE")"
-        VIDEO_BASE="$(basename "$VIDEO_FILE")"
-        VIDEO_STEM="${VIDEO_BASE%.*}"
-        if [ "$VIDEO_DIR" = "." ]; then
-            INFO_FILE="${VIDEO_STEM}.info.json"
-        else
-            INFO_FILE="${VIDEO_DIR}/${VIDEO_STEM}.info.json"
-        fi
+    SEARCH_EXTS=()
+    for e in "${CANDIDATE_EXTS[@]}"; do
+        dup=0
+        for seen in "${SEARCH_EXTS[@]}"; do
+            [ "$seen" = "$e" ] && dup=1 && break
+        done
+        [ "$dup" -eq 0 ] && SEARCH_EXTS+=("$e")
+    done
 
-        if [ -f "$INFO_FILE" ]; then
-            uploader=$(jq -r '.uploader' "$INFO_FILE" 2>/dev/null)
-            upload_date=$(jq -r '.upload_date' "$INFO_FILE" 2>/dev/null)
-        else
+    VIDEO_FILES=()
+    for ext in "${SEARCH_EXTS[@]}"; do
+        while IFS= read -r rel_path; do
+            [ -n "$rel_path" ] && VIDEO_FILES+=("$rel_path")
+        done < <(
+            find . -type f -name "*.$ext" \
+                ! -regex '.*\.f[0-9]+\.[^.]+$' \
+                ! -name '*.temp.*' ! -name '*.part' ! -name '*.ytdl' \
+                -printf "%C@ %p\n" 2>/dev/null | sort -n | cut -d' ' -f2- | sed 's/^\.\///' \
+            || find . -type f -name "*.$ext" \
+                ! -regex '.*\.f[0-9]+\.[^.]+$' \
+                ! -name '*.temp.*' ! -name '*.part' ! -name '*.ytdl' 2>/dev/null | sed 's/^\.\///'
+        )
+    done
+
+    if [ "${#VIDEO_FILES[@]}" -gt 0 ]; then
+        LAST_FINAL_FILE=""
+        for VIDEO_FILE in "${VIDEO_FILES[@]}"; do
+            [ -f "$VIDEO_FILE" ] || continue
+            VIDEO_DIR="$(dirname "$VIDEO_FILE")"
+            VIDEO_BASE="$(basename "$VIDEO_FILE")"
+            VIDEO_STEM="${VIDEO_BASE%.*}"
+            if [ "$VIDEO_DIR" = "." ]; then
+                INFO_FILE="${VIDEO_STEM}.info.json"
+            else
+                INFO_FILE="${VIDEO_DIR}/${VIDEO_STEM}.info.json"
+            fi
+
             uploader=""; upload_date=""
-        fi
-
-        [ -z "$uploader" ] || [ "$uploader" = "null" ] && uploader="Unknown Uploader"
-        [ -z "$upload_date" ] || [ "$upload_date" = "null" ] && upload_date=$(date +%Y%m%d)
-        year="${upload_date:0:4}"; [ -z "$year" ] && year=$(date +%Y)
-        uploader_safe=$(echo "$uploader" | tr -cd '[:alnum:][:space:]._-' | sed 's/^[._-]*//')
-        [ -z "$uploader_safe" ] && uploader_safe="Unknown Uploader"
-
-        if [ "$VIDEO_DIR" != "." ]; then
-            final_dir="$OUTPUT_BASE/$VIDEO_DIR"
-        elif [ "$FOLDER_STRUCTURE" = "flat" ]; then
-            final_dir="$OUTPUT_BASE"
-        else
-            final_dir="$OUTPUT_BASE/$uploader_safe/$year"
-        fi
-        mkdir -p "$final_dir"
-
-        if mv "$VIDEO_FILE" "$final_dir/$VIDEO_BASE"; then
-            log "FINAL_FILE: $final_dir/$VIDEO_BASE"
-            for ext in webp jpg jpeg png; do
-                if [ "$VIDEO_DIR" = "." ]; then
-                    thumb_path="${VIDEO_STEM}.${ext}"
-                else
-                    thumb_path="${VIDEO_DIR}/${VIDEO_STEM}.${ext}"
+            if [ -f "$INFO_FILE" ]; then
+                if command -v jq >/dev/null 2>&1; then
+                    uploader="$(jq -r '.uploader // .channel // .artist // empty' "$INFO_FILE" 2>/dev/null || true)"
+                    upload_date="$(jq -r '.upload_date // empty' "$INFO_FILE" 2>/dev/null || true)"
+                elif [ -n "$NODE_PATH" ] && [ -x "$NODE_PATH" ]; then
+                    uploader="$("$NODE_PATH" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.uploader||d.channel||d.artist||""))' "$INFO_FILE" 2>/dev/null || true)"
+                    upload_date="$("$NODE_PATH" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.upload_date||""))' "$INFO_FILE" 2>/dev/null || true)"
+                elif command -v python3 >/dev/null 2>&1; then
+                    uploader="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1],encoding="utf-8"));print(d.get("uploader") or d.get("channel") or d.get("artist") or "")' "$INFO_FILE" 2>/dev/null || true)"
+                    upload_date="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1],encoding="utf-8"));print(d.get("upload_date") or "")' "$INFO_FILE" 2>/dev/null || true)"
                 fi
-                [ -f "$thumb_path" ] && mv "$thumb_path" "$final_dir/${VIDEO_STEM}.${ext}" && log "FINAL_THUMB: $final_dir/${VIDEO_STEM}.${ext}"
-            done
-            [ -f "$INFO_FILE" ] && mv "$INFO_FILE" "$final_dir/${VIDEO_STEM}.info.json"
-            log "✅ Moved to $final_dir"
-        fi
-        exit 0
+            fi
+
+            [ -z "$uploader" ] || [ "$uploader" = "null" ] && uploader="Unknown Uploader"
+            [ -z "$upload_date" ] || [ "$upload_date" = "null" ] && upload_date=$(date +%Y%m%d)
+            year="${upload_date:0:4}"; [ -z "$year" ] && year=$(date +%Y)
+            uploader_safe=$(echo "$uploader" | tr -cd '[:alnum:][:space:]._-' | sed -e 's/^[._[:space:]-]*//' -e 's/[[:space:]]*$//')
+            [ -z "$uploader_safe" ] && uploader_safe="Unknown Uploader"
+
+            if [ "$VIDEO_DIR" != "." ]; then
+                final_dir="$OUTPUT_BASE/$VIDEO_DIR"
+            elif [ "$FOLDER_STRUCTURE" = "flat" ]; then
+                final_dir="$OUTPUT_BASE"
+            else
+                final_dir="$OUTPUT_BASE/$uploader_safe/$year"
+            fi
+            mkdir -p "$final_dir" || {
+                log "❌ Cannot create output directory: $final_dir"
+                exit 1
+            }
+
+            if mv "$VIDEO_FILE" "$final_dir/$VIDEO_BASE"; then
+                LAST_FINAL_FILE="$final_dir/$VIDEO_BASE"
+                log "FINAL_FILE: $LAST_FINAL_FILE"
+                for ext in webp jpg jpeg png; do
+                    if [ "$VIDEO_DIR" = "." ]; then
+                        thumb_path="${VIDEO_STEM}.${ext}"
+                    else
+                        thumb_path="${VIDEO_DIR}/${VIDEO_STEM}.${ext}"
+                    fi
+                    [ -f "$thumb_path" ] && mv "$thumb_path" "$final_dir/${VIDEO_STEM}.${ext}" && log "FINAL_THUMB: $final_dir/${VIDEO_STEM}.${ext}"
+                done
+                [ -f "$INFO_FILE" ] && mv "$INFO_FILE" "$final_dir/${VIDEO_STEM}.info.json"
+                log "✅ Moved to $final_dir"
+            else
+                log "❌ Failed to move $VIDEO_FILE to $final_dir/$VIDEO_BASE"
+                exit 1
+            fi
+        done
+        [ -n "$LAST_FINAL_FILE" ] && exit 0
     fi
 fi
 
-exit $EXIT_CODE
+exit "$EXIT_CODE"

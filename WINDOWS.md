@@ -10,12 +10,21 @@ Complete setup, standalone `.exe` binary, mandatory extractors (`yt-dlp`, `spotd
 
 ---
 
-## Option 1: Automated PowerShell Installer (`deploy/install-windows.ps1` — Recommended)
+## Option 1: Automated PowerShell Installer (Git Clone or Unified `.zip` — Recommended)
 
 Open **PowerShell** (run as Administrator if registering a Windows logon Scheduled Task):
 
+**From GitHub (`mediagrabber` branch):**
 ```powershell
 git clone -b mediagrabber https://github.com/ai-mayhemyt/mediagrabber.git C:\MediaGrabber
+cd C:\MediaGrabber
+Set-ExecutionPolicy -Scope Process Bypass
+.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
+```
+
+**Or from Unified Release Zip (`mediagrabber-v2.1.zip` from [GitHub Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1)):**
+```powershell
+Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.1.zip" -DestinationPath "C:\MediaGrabber" -Force
 cd C:\MediaGrabber
 Set-ExecutionPolicy -Scope Process Bypass
 .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
@@ -45,7 +54,7 @@ When you first open **`http://127.0.0.1:3000`**, MediaGrabber launches cleanly w
 
 No Node.js installation is required to run the prebuilt Windows executable:
 
-1. Download **`mediagrabber-win-x64.exe`** from [GitHub Releases (`v2.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases).
+1. Download **`mediagrabber-win-x64.exe`** from [GitHub Releases (`v2.1`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.1).
 2. Place it in a folder such as `C:\MediaGrabber\mediagrabber.exe`.
 3. Install **mandatory** FFmpeg & extractors (via **WinGet** + Python):
    ```powershell
@@ -66,13 +75,17 @@ No Node.js installation is required to run the prebuilt Windows executable:
 
 ---
 
-## Option 3: Global npm Package (`npm install -g mediagrabber`)
+## Option 3: Global npm Package or `npx` (`mediagrabber@2.1.0`)
 
 Ensure `ffmpeg`, `yt-dlp`, `spotdl`, and `gallery-dl` are installed (see Option 2 step 3), then:
 
 ```powershell
+# Install globally
 npm install -g mediagrabber
 mediagrabber --open
+
+# Or run directly without installing globally
+npx mediagrabber --open
 ```
 
 Check version or customize port/data directory:

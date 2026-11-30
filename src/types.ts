@@ -70,6 +70,10 @@ export interface MediaGrabberSettings {
   auto_dedup_schedule?: 'off' | 'daily' | 'weekly';
   auto_dedup_last_run?: string | null;
   auto_dedup_last_summary?: string | null;
+  auto_update_extractors?: boolean;
+  extractor_update_interval_days?: number;
+  extractor_last_update?: string | null;
+  extractor_last_update_summary?: string | null;
   yt_naming_template?: string;
   music_naming_template?: string;
   gallery_naming_template?: string;
@@ -142,6 +146,41 @@ export interface UserAccount {
   theme: 'dark' | 'light';
   totp_enabled: boolean;
   theme_colors?: ThemeColors | null;
+}
+
+export type LoginHistoryEvent =
+  | 'login_success'
+  | 'login_failed'
+  | 'logout'
+  | 'register'
+  | 'password_reset'
+  | 'account_switch';
+
+export interface LoginHistoryEntry {
+  id: string;
+  timestamp: string;
+  event: LoginHistoryEvent;
+  user_id: string | null;
+  username: string;
+  role: string | null;
+  ip: string;
+  user_agent: string;
+  device_label: string;
+  detail?: string;
+}
+
+export interface SavedSession {
+  id: string;
+  user_id: string;
+  username: string;
+  role: 'admin' | 'user';
+  ip: string;
+  device_label: string;
+  remember_me: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current?: boolean;
 }
 
 export interface ThemeColors {
