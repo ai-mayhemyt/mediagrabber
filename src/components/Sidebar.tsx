@@ -52,7 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
   user,
   storage,
-  version = 'v2.1',
+  version = 'v2.2',
   onOpenAccount,
   onOpenTheme,
   onLogout,

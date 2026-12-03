@@ -45,7 +45,7 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [storage, setStorage] = useState<StorageMap>({});
   const [searchQuery, setSearchQuery] = useState('');
-  const [appVersion, setAppVersion] = useState('v2.1');
+  const [appVersion, setAppVersion] = useState('v2.2');
 
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [themeColors, setThemeColors] = useState<ThemeColors>(THEME_PRESETS.default.colors);
@@ -154,6 +154,10 @@ export default function App() {
   const fetchQueue = useCallback(async () => {
     try {
       const res = await fetch('/api/queue', { cache: 'no-store' });
+      if (res.status === 401) {
+        setUser(null);
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as Job[];
         const nextStatuses = new Map<string, Job['status']>();
@@ -190,6 +194,10 @@ export default function App() {
   const fetchHistory = useCallback(async () => {
     try {
       const res = await fetch('/api/history');
+      if (res.status === 401) {
+        setUser(null);
+        return;
+      }
       if (res.ok) {
         setHistory(await res.json());
       }
@@ -215,7 +223,7 @@ export default function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.current) {
-          const shortVer = String(data.current).split(/\s+/)[0] || 'v2.1';
+          const shortVer = String(data.current).split(/\s+/)[0] || 'v2.2';
           setAppVersion(shortVer);
         }
         if (
@@ -640,8 +648,8 @@ export default function App() {
               items={history}
               searchQuery={searchQuery}
               onClearHistory={handleClearHistory}
-              onRegrab={async (url) => {
-                await handleGrab([url], 'video');
+              onRegrab={async (url, mode) => {
+                await handleGrab([url], mode || 'video');
                 setActiveView('queue');
               }}
               onShareQr={(url) => setQrUrl(url)}
@@ -654,6 +662,7 @@ export default function App() {
             <UtilitiesView
               currentUser={user}
               onEditMetadata={(item, onSaved) => setEditingMedia({ item, onSaved })}
+              onPreviewMedia={(media) => setPreviewMedia(media)}
               onUserSwitched={() => {
                 void fetchMe();
                 setActiveView('queue');

@@ -1,6 +1,6 @@
 name: mediagrabber
 base: core22
-version: '2.1.0'
+version: '2.2.0'
 summary: Self-hosted media downloader, queue console & Jellyfin companion
 description: |
   MediaGrabber is a self-hosted media ingestion and download queue console
@@ -19,6 +19,11 @@ apps:
   mediagrabber:
     command: bin/mediagrabber-launcher
     desktop: share/applications/mediagrabber.desktop
+    environment:
+      PATH: "$SNAP_USER_COMMON/extractors/lib/bin:$SNAP/bin:$SNAP/usr/bin:$PATH"
+      PYTHONPATH: "$SNAP_USER_COMMON/extractors/lib:$SNAP/lib/python3/dist-packages"
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/x86_64-linux-gnu:$SNAP/usr/lib/x86_64-linux-gnu/pulseaudio:$SNAP/usr/lib/x86_64-linux-gnu/blas:$SNAP/usr/lib/x86_64-linux-gnu/lapack:$SNAP/usr/lib/aarch64-linux-gnu:$SNAP/usr/lib/aarch64-linux-gnu/pulseaudio:$SNAP/usr/lib/aarch64-linux-gnu/blas:$SNAP/usr/lib/aarch64-linux-gnu/lapack:$SNAP/lib/x86_64-linux-gnu:$SNAP/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH"
+      LC_ALL: "C.UTF-8"
     plugs:
       - network
       - network-bind
@@ -32,6 +37,11 @@ apps:
     command: bin/mediagrabber-launcher --port 3000
     daemon: simple
     restart-condition: on-failure
+    environment:
+      PATH: "$SNAP_USER_COMMON/extractors/lib/bin:$SNAP/bin:$SNAP/usr/bin:$PATH"
+      PYTHONPATH: "$SNAP_USER_COMMON/extractors/lib:$SNAP/lib/python3/dist-packages"
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/x86_64-linux-gnu:$SNAP/usr/lib/x86_64-linux-gnu/pulseaudio:$SNAP/usr/lib/x86_64-linux-gnu/blas:$SNAP/usr/lib/x86_64-linux-gnu/lapack:$SNAP/usr/lib/aarch64-linux-gnu:$SNAP/usr/lib/aarch64-linux-gnu/pulseaudio:$SNAP/usr/lib/aarch64-linux-gnu/blas:$SNAP/usr/lib/aarch64-linux-gnu/lapack:$SNAP/lib/x86_64-linux-gnu:$SNAP/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH"
+      LC_ALL: "C.UTF-8"
     plugs:
       - network
       - network-bind
@@ -39,6 +49,11 @@ apps:
       - removable-media
   grab:
     command: bin/grab
+    environment:
+      PATH: "$SNAP_USER_COMMON/extractors/lib/bin:$SNAP/bin:$SNAP/usr/bin:$PATH"
+      PYTHONPATH: "$SNAP_USER_COMMON/extractors/lib:$SNAP/lib/python3/dist-packages"
+      LD_LIBRARY_PATH: "$SNAP/usr/lib/x86_64-linux-gnu:$SNAP/usr/lib/x86_64-linux-gnu/pulseaudio:$SNAP/usr/lib/x86_64-linux-gnu/blas:$SNAP/usr/lib/x86_64-linux-gnu/lapack:$SNAP/usr/lib/aarch64-linux-gnu:$SNAP/usr/lib/aarch64-linux-gnu/pulseaudio:$SNAP/usr/lib/aarch64-linux-gnu/blas:$SNAP/usr/lib/aarch64-linux-gnu/lapack:$SNAP/lib/x86_64-linux-gnu:$SNAP/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH"
+      LC_ALL: "C.UTF-8"
     plugs:
       - network
       - home
@@ -58,6 +73,29 @@ parts:
       - curl
       - ca-certificates
       - xdg-utils
+      - python3
+      - python3-pip
+    override-pull: |
+      set -euo pipefail
+      SRC_DIR="${CRAFT_PROJECT_DIR:-/root/project}"
+      rm -rf "$CRAFT_PART_SRC"
+      mkdir -p "$CRAFT_PART_SRC"
+      tar \
+        --exclude='.git' \
+        --exclude='node_modules' \
+        --exclude='.venv' \
+        --exclude='dist' \
+        --exclude='dist-server' \
+        --exclude='dist-exe' \
+        --exclude='dist-deb' \
+        --exclude='dev-dist' \
+        --exclude='3188' \
+        --exclude='.aistudio' \
+        --exclude='public/assets/aistudio' \
+        --exclude='.env' \
+        --exclude='*.snap' \
+        --exclude='*.zip' \
+        -C "$SRC_DIR" -cf - . | tar -C "$CRAFT_PART_SRC" -xf -
     override-build: |
       set -euo pipefail
       NODE_VERSION="22.14.0"
@@ -67,18 +105,23 @@ parts:
         *) echo "Unsupported architecture: $CRAFT_ARCH_BUILD_FOR" && exit 1 ;;
       esac
 
-      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz
-      tar -xJf /tmp/node.tar.xz -C /tmp
-      export PATH="/tmp/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin:$PATH"
+      NODE_DIR="$CRAFT_PART_BUILD/_node"
+      rm -rf "$NODE_DIR" "$CRAFT_PART_BUILD/node.tar.xz"
+      mkdir -p "$NODE_DIR"
+      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o "$CRAFT_PART_BUILD/node.tar.xz"
+      tar -xJf "$CRAFT_PART_BUILD/node.tar.xz" -C "$NODE_DIR" --strip-components=1
+      rm -f "$CRAFT_PART_BUILD/node.tar.xz"
+      export PATH="$NODE_DIR/bin:$PATH"
 
-      npm install --no-package-lock --legacy-peer-deps
+      npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund
       npm run build
       npm run build:server
 
       APP_DEST="$CRAFT_PART_INSTALL/opt/mediagrabber"
       mkdir -p "$APP_DEST" "$CRAFT_PART_INSTALL/bin" "$CRAFT_PART_INSTALL/share/applications" "$CRAFT_PART_INSTALL/share/icons/hicolor/512x512/apps"
 
-      cp -a "/tmp/node-v${NODE_VERSION}-linux-${NODE_ARCH}/bin/node" "$CRAFT_PART_INSTALL/bin/node"
+      cp -a "$NODE_DIR/bin/node" "$CRAFT_PART_INSTALL/bin/node"
+      rm -rf "$NODE_DIR" "$HOME/.npm"
       cp -a dist "$APP_DEST/dist"
       cp -a dist-server "$APP_DEST/dist-server"
       cp -a public "$APP_DEST/public"
@@ -96,24 +139,31 @@ parts:
       #!/usr/bin/env bash
       set -euo pipefail
       export NODE_ENV=production
-      export PATH="$SNAP/bin:$SNAP/usr/bin:$PATH"
+      export PATH="${SNAP_USER_COMMON:+$SNAP_USER_COMMON/extractors/lib/bin:}$SNAP/bin:$SNAP/usr/bin:$PATH"
+      export PYTHONPATH="${SNAP_USER_COMMON:+$SNAP_USER_COMMON/extractors/lib:}$SNAP/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+      export LD_LIBRARY_PATH="$SNAP/usr/lib/x86_64-linux-gnu:$SNAP/usr/lib/x86_64-linux-gnu/pulseaudio:$SNAP/usr/lib/x86_64-linux-gnu/blas:$SNAP/usr/lib/x86_64-linux-gnu/lapack:$SNAP/usr/lib/aarch64-linux-gnu:$SNAP/usr/lib/aarch64-linux-gnu/pulseaudio:$SNAP/usr/lib/aarch64-linux-gnu/blas:$SNAP/usr/lib/aarch64-linux-gnu/lapack:$SNAP/lib/x86_64-linux-gnu:$SNAP/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
       export MEDIAGRABBER_GRAB_BIN="$SNAP/bin/grab"
+      export GRAB_NODE_BIN="$SNAP/bin/node"
+      export GRAB_FFMPEG_BIN="$SNAP/usr/bin/ffmpeg"
+      export GRAB_FFPROBE_BIN="$SNAP/usr/bin/ffprobe"
       exec "$SNAP/bin/node" "$SNAP/opt/mediagrabber/dist-server/server.cjs" "$@"
       EOF
       chmod 755 "$CRAFT_PART_INSTALL/bin/mediagrabber-launcher"
 
   extractors:
-    plugin: python
-    source: .
-    python-packages:
-      - yt-dlp
-      - spotdl
-      - gallery-dl
+    plugin: nil
+    build-packages:
+      - python3
+      - python3-pip
     override-build: |
-      python3 -m pip install --no-cache-dir --target="$CRAFT_PART_INSTALL/lib/python3/dist-packages" yt-dlp spotdl gallery-dl
-      mkdir -p "$CRAFT_PART_INSTALL/bin"
+      set -euo pipefail
+      mkdir -p "$CRAFT_PART_INSTALL/lib/python3/dist-packages" "$CRAFT_PART_INSTALL/bin"
+      python3 -m pip install --no-cache-dir --upgrade --target="$CRAFT_PART_INSTALL/lib/python3/dist-packages" yt-dlp spotdl gallery-dl
       for tool in yt-dlp spotdl gallery-dl; do
-        if [ -f "$CRAFT_PART_INSTALL/lib/python3/dist-packages/bin/$tool" ]; then
+        tool_bin="$CRAFT_PART_INSTALL/lib/python3/dist-packages/bin/$tool"
+        if [ -f "$tool_bin" ]; then
+          sed -i '1s|^#!.*python.*|#!/usr/bin/env python3|' "$tool_bin"
+          chmod 755 "$tool_bin"
           ln -sf "../lib/python3/dist-packages/bin/$tool" "$CRAFT_PART_INSTALL/bin/$tool"
         fi
       done

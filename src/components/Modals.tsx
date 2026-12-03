@@ -31,14 +31,17 @@ import {
   ChevronRight,
   Send,
   Keyboard,
+  History,
+  MonitorSmartphone,
 } from 'lucide-react';
 import {
   ActiveView,
   ApiToken,
   Job,
+  LoginHistoryEntry,
   MediaFileItem,
   MediaGrabberSettings,
-  MediaPreviewItem,
+  SavedSession,
   ScheduledJob,
   ThemeColors,
   ToastMessage,
@@ -552,13 +555,18 @@ export const AccountModal: React.FC<{
   const [tab, setTab] = useState<'profile' | 'security' | 'tokens' | 'register'>(initialTab);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [totpQr, setTotpQr] = useState('');
   const [totpUri, setTotpUri] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [saving, setSaving] = useState(false);
+  const [mySessions, setMySessions] = useState<SavedSession[]>([]);
+  const [myLoginHistory, setMyLoginHistory] = useState<LoginHistoryEntry[]>([]);
 
   // API Tokens
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -594,12 +602,33 @@ export const AccountModal: React.FC<{
     }
   };
 
+  const loadSecurityActivity = async () => {
+    try {
+      const [sessRes, histRes] = await Promise.all([
+        fetch('/api/auth/sessions', { cache: 'no-store' }),
+        fetch('/api/auth/login-history?limit=25', { cache: 'no-store' }),
+      ]);
+      if (sessRes.ok) {
+        const sData = await sessRes.json().catch(() => ({}));
+        setMySessions(Array.isArray(sData.sessions) ? sData.sessions : []);
+      }
+      if (histRes.ok) {
+        const hData = await histRes.json().catch(() => ({}));
+        setMyLoginHistory(Array.isArray(hData.entries) ? hData.entries : []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     if (!user || !open) return;
     setTab(initialTab);
     setDisplayName(user.display_name);
     setEmail(user.email);
+    setCurrentPassword('');
     setNewPassword('');
+    setConfirmNewPassword('');
     setAvatarFile(null);
     setTotpQr('');
     setTotpUri('');
@@ -608,6 +637,7 @@ export const AccountModal: React.FC<{
     setCreatedToken(null);
     setTokenError(null);
     setCopiedToken(false);
+    void loadSecurityActivity();
     if (user.role === 'admin') {
       void loadTokens();
     }
@@ -622,7 +652,6 @@ export const AccountModal: React.FC<{
       const fd = new FormData();
       fd.append('display_name', displayName);
       fd.append('email', email);
-      if (newPassword) fd.append('new_password', newPassword);
       if (avatarFile) fd.append('avatar', avatarFile);
       const res = await fetch('/api/me/update', { method: 'POST', body: fd });
       const data = await res.json();
@@ -630,12 +659,65 @@ export const AccountModal: React.FC<{
         onNotify('error', data.error || 'Failed to update profile');
       } else {
         onUpdated(data.user);
-        onNotify('success', 'Account updated.');
+        onNotify('success', 'Profile updated.');
         onClose();
       }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      onNotify('error', 'New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      onNotify('error', 'New passwords do not match.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await fetch('/api/me/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_password: confirmNewPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotify('error', data.error || 'Failed to update password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      onNotify('success', data.message || 'Password updated cleanly.');
+      void loadSecurityActivity();
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleRevokeMySession = async (sessionId: string) => {
+    const res = await fetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify('error', data.error || 'Could not revoke session.');
+      return;
+    }
+    if (data.revoked_current) {
+      onLogout();
+      return;
+    }
+    onNotify('info', 'Device session revoked.');
+    void loadSecurityActivity();
   };
 
   const handleStart2FA = async () => {
@@ -1036,166 +1118,43 @@ export const AccountModal: React.FC<{
               </button>
             </div>
           </form>
-        ) : (
+        ) : tab === 'profile' ? (
           <form onSubmit={handleSave} className="flex flex-col gap-3">
-            {tab === 'profile' ? (
-              <>
-                <div className="flex items-center gap-3">
-                  <img
-                    src={user.avatar}
-                    alt={user.display_name}
-                    referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-full object-cover border"
-                    style={{ borderColor: 'var(--mg-border)' }}
-                  />
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setAvatarFile(e.target.files?.[0] || null)}
-                    className="text-xs"
-                  />
-                </div>
-                <label className="flex flex-col gap-1 text-xs font-medium">
-                  <span>Display Name</span>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="px-3 py-2 rounded-lg border text-sm outline-none"
-                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-medium">
-                  <span>Email Address</span>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="px-3 py-2 rounded-lg border text-sm outline-none"
-                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1 text-xs font-medium">
-                  <span>New Password (optional, min 8 chars)</span>
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Leave blank to keep current password"
-                    className="px-3 py-2 rounded-lg border text-sm outline-none"
-                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                  />
-                </label>
-
-                <div className="pt-2 border-t flex flex-col gap-2.5" style={{ borderColor: 'var(--mg-border)' }}>
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <ShieldCheck className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
-                    <span>Two-Factor Authentication</span>
-                  </div>
-                  {user.totp_enabled ? (
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-xs text-emerald-500">2FA is active on this account.</span>
-                      <button
-                        type="button"
-                        onClick={handleDisable2FA}
-                        className="px-3 py-1.5 rounded-md border text-xs text-red-500 border-red-500/40"
-                      >
-                        Disable 2FA
-                      </button>
-                    </div>
-                  ) : totpQr ? (
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="p-2 bg-white rounded-lg">
-                        <img src={totpQr} alt="2FA QR" className="w-36 h-36" />
-                      </div>
-
-                      {totpUri && (
-                        <div className="w-full flex flex-col gap-2">
-                          <div className="flex flex-wrap gap-2">
-                            <a
-                              href={totpUri}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
-                              style={{ backgroundColor: 'var(--mg-accent)' }}
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>Open in Authenticator App</span>
-                            </a>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const ok = await copyTextSafe(totpUri);
-                                onNotify(ok ? 'success' : 'error', ok ? 'Copied 2FA setup link.' : 'Could not copy link.');
-                              }}
-                              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
-                              style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy 2FA Link</span>
-                            </button>
-                          </div>
-
-                          {totpSecret && (
-                            <div
-                              className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-xs"
-                              style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
-                            >
-                              <span className="truncate font-mono" style={{ color: 'var(--mg-muted)' }}>
-                                Key: <strong style={{ color: 'var(--mg-text)' }}>{totpSecret}</strong>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const ok = await copyTextSafe(totpSecret);
-                                  onNotify(ok ? 'success' : 'error', ok ? 'Copied 2FA secret key.' : 'Could not copy key.');
-                                }}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline shrink-0"
-                                style={{ color: 'var(--mg-accent)' }}
-                              >
-                                <Copy className="w-3 h-3" />
-                                <span>Copy Key</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex gap-2 w-full">
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={totpCode}
-                          onChange={(e) => setTotpCode(e.target.value)}
-                          placeholder="6-digit code"
-                          className="flex-1 px-3 py-1.5 rounded-lg border text-xs font-mono text-center outline-none"
-                          style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                        />
-                        <button
-                          type="button"
-                          onClick={handleEnable2FA}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white"
-                          style={{ backgroundColor: 'var(--mg-accent)' }}
-                        >
-                          Verify
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleStart2FA}
-                      className="px-3 py-2 rounded-lg border text-xs font-medium"
-                      style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                    >
-                      Set Up Authenticator 2FA
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
+            <div className="flex items-center gap-3">
+              <img
+                src={user.avatar}
+                alt={user.display_name}
+                referrerPolicy="no-referrer"
+                className="w-12 h-12 rounded-full object-cover border"
+                style={{ borderColor: 'var(--mg-border)' }}
+              />
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setAvatarFile(e.target.files?.[0] || null)}
+                className="text-xs"
+              />
+            </div>
+            <label className="flex flex-col gap-1 text-xs font-medium">
+              <span>Display Name</span>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="px-3 py-2 rounded-lg border text-sm outline-none"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium">
+              <span>Email Address</span>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="px-3 py-2 rounded-lg border text-sm outline-none"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              />
+            </label>
             <div className="flex justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--mg-border)' }}>
               <button
                 type="button"
@@ -1215,6 +1174,248 @@ export const AccountModal: React.FC<{
               </button>
             </div>
           </form>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <form onSubmit={handleChangePassword} className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <KeyRound className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
+                <span>Change Password</span>
+              </div>
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                <span>Current Password</span>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  className="px-3 py-2 rounded-lg border text-sm outline-none"
+                  style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-xs font-medium">
+                  <span>New Password (min 8 chars)</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New password"
+                    className="px-3 py-2 rounded-lg border text-sm outline-none"
+                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium">
+                  <span>Confirm New Password</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="Confirm password"
+                    className="px-3 py-2 rounded-lg border text-sm outline-none"
+                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                  />
+                </label>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={changingPassword}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--mg-accent)' }}
+                >
+                  {changingPassword ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+
+            <div className="pt-3 border-t flex flex-col gap-2.5" style={{ borderColor: 'var(--mg-border)' }}>
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <ShieldCheck className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
+                <span>Two-Factor Authentication</span>
+              </div>
+              {user.totp_enabled ? (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-emerald-500">2FA is active on this account.</span>
+                  <button
+                    type="button"
+                    onClick={handleDisable2FA}
+                    className="px-3 py-1.5 rounded-md border text-xs text-red-500 border-red-500/40"
+                  >
+                    Disable 2FA
+                  </button>
+                </div>
+              ) : totpQr ? (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="p-2 bg-white rounded-lg">
+                    <img src={totpQr} alt="2FA QR" className="w-36 h-36" />
+                  </div>
+
+                  {totpUri && (
+                    <div className="w-full flex flex-col gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href={totpUri}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                          style={{ backgroundColor: 'var(--mg-accent)' }}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open in Authenticator App</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyTextSafe(totpUri);
+                            onNotify(ok ? 'success' : 'error', ok ? 'Copied 2FA setup link.' : 'Could not copy link.');
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
+                          style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy 2FA Link</span>
+                        </button>
+                      </div>
+
+                      {totpSecret && (
+                        <div
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-xs"
+                          style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+                        >
+                          <span className="truncate font-mono" style={{ color: 'var(--mg-muted)' }}>
+                            Key: <strong style={{ color: 'var(--mg-text)' }}>{totpSecret}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await copyTextSafe(totpSecret);
+                              onNotify(ok ? 'success' : 'error', ok ? 'Copied 2FA secret key.' : 'Could not copy key.');
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline shrink-0"
+                            style={{ color: 'var(--mg-accent)' }}
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Copy Key</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2 w-full">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value)}
+                      placeholder="6-digit code"
+                      className="flex-1 px-3 py-1.5 rounded-lg border text-xs font-mono text-center outline-none"
+                      style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleEnable2FA}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white"
+                      style={{ backgroundColor: 'var(--mg-accent)' }}
+                    >
+                      Verify
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStart2FA}
+                  className="px-3 py-2 rounded-lg border text-xs font-medium"
+                  style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                >
+                  Set Up Authenticator 2FA
+                </button>
+              )}
+            </div>
+
+            <div className="pt-3 border-t flex flex-col gap-2" style={{ borderColor: 'var(--mg-border)' }}>
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <MonitorSmartphone className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
+                <span>Saved Sessions ({mySessions.length})</span>
+              </div>
+              <div className="divide-y rounded-lg border max-h-32 overflow-y-auto" style={{ borderColor: 'var(--mg-border)' }}>
+                {mySessions.length === 0 ? (
+                  <div className="p-2.5 text-[11px]" style={{ color: 'var(--mg-muted)' }}>
+                    No saved sessions found.
+                  </div>
+                ) : (
+                  mySessions.map((sess) => (
+                    <div
+                      key={sess.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-2 text-[11px]"
+                      style={{ borderColor: 'var(--mg-border)' }}
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-medium">{sess.device_label}</span>
+                        {sess.is_current && <span className="ml-1.5 text-emerald-500 font-semibold">(Current)</span>}
+                        <div className="font-mono opacity-75 truncate">IP {sess.ip}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeMySession(sess.id)}
+                        className="px-2 py-0.5 rounded border text-[11px] text-red-400 border-red-500/40 shrink-0"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t flex flex-col gap-2" style={{ borderColor: 'var(--mg-border)' }}>
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <History className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
+                <span>Recent Login History</span>
+              </div>
+              <div className="divide-y rounded-lg border max-h-36 overflow-y-auto" style={{ borderColor: 'var(--mg-border)' }}>
+                {myLoginHistory.length === 0 ? (
+                  <div className="p-2.5 text-[11px]" style={{ color: 'var(--mg-muted)' }}>
+                    No login history recorded yet.
+                  </div>
+                ) : (
+                  myLoginHistory.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+                      style={{ borderColor: 'var(--mg-border)' }}
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-mono font-semibold uppercase">{entry.event.replace('_', ' ')}</span>
+                        <span className="ml-1.5 opacity-80">{entry.device_label} · {entry.ip}</span>
+                      </div>
+                      <span className="font-mono opacity-70 shrink-0">
+                        {new Date(entry.timestamp).toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t" style={{ borderColor: 'var(--mg-border)' }}>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg border text-xs font-medium"
+                style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>
@@ -1631,91 +1832,7 @@ export const ScheduleModal: React.FC<{
   );
 };
 
-function formatPreviewBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let val = bytes;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
-export const MediaPlayerModal: React.FC<{
-  media: MediaPreviewItem | null;
-  onClose: () => void;
-}> = ({ media, onClose }) => {
-  if (!media) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-      <div
-        className="w-full max-w-2xl rounded-xl border p-5 flex flex-col gap-4"
-        style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="font-display text-sm font-semibold flex items-center gap-2 truncate">
-              <Play className="w-4 h-4 shrink-0" style={{ color: 'var(--mg-accent)' }} />
-              <span className="truncate">{media.filename}</span>
-            </h3>
-            <p className="text-xs font-mono tabular-nums mt-0.5" style={{ color: 'var(--mg-muted)' }}>
-              {formatPreviewBytes(media.size_bytes)} · signed 1h stream
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={media.downloadUrl}
-              download={media.filename}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
-              style={{ backgroundColor: 'var(--mg-accent)' }}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Save to Device</span>
-            </a>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg border"
-              style={{ borderColor: 'var(--mg-border)' }}
-              aria-label="Close media preview"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div
-          className="rounded-lg border overflow-hidden flex items-center justify-center p-2"
-          style={{ backgroundColor: '#000000', borderColor: 'var(--mg-border)' }}
-        >
-          {media.isAudio ? (
-            <div className="w-full p-4">
-              <audio
-                key={media.inlineUrl}
-                src={media.inlineUrl}
-                controls
-                autoPlay
-                className="w-full"
-              />
-            </div>
-          ) : (
-            <video
-              key={media.inlineUrl}
-              src={media.inlineUrl}
-              controls
-              playsInline
-              autoPlay
-              className="w-full max-h-[65vh] rounded"
-            />
-          )}
-        </div>
-      </div>
-    </div>
-  );
-};
+export { MediaPlayerModal } from './MediaPlayerModal';
 
 export const QuickStartModal: React.FC<{
   open: boolean;
@@ -2468,15 +2585,15 @@ export const QuickStartModal: React.FC<{
               <label className="flex flex-col gap-1 text-xs font-medium">
                 <span>Audio Bitrate</span>
                 <select
-                  value={draft.audio_bitrate || '320'}
+                  value={draft.audio_bitrate || '320k'}
                   onChange={(e) => updateDraft('audio_bitrate', e.target.value)}
                   className={inputClass}
                   style={inputStyle}
                 >
-                  <option value="320">320 kbps</option>
-                  <option value="256">256 kbps</option>
-                  <option value="192">192 kbps</option>
-                  <option value="128">128 kbps</option>
+                  <option value="320k">320 kbps</option>
+                  <option value="256k">256 kbps</option>
+                  <option value="192k">192 kbps</option>
+                  <option value="128k">128 kbps</option>
                 </select>
               </label>
             </div>

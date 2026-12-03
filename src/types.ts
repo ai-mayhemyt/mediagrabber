@@ -70,6 +70,10 @@ export interface MediaGrabberSettings {
   auto_dedup_schedule?: 'off' | 'daily' | 'weekly';
   auto_dedup_last_run?: string | null;
   auto_dedup_last_summary?: string | null;
+  auto_update_extractors?: boolean;
+  extractor_update_interval_days?: number;
+  extractor_last_update?: string | null;
+  extractor_last_update_summary?: string | null;
   yt_naming_template?: string;
   music_naming_template?: string;
   gallery_naming_template?: string;
@@ -142,6 +146,41 @@ export interface UserAccount {
   theme: 'dark' | 'light';
   totp_enabled: boolean;
   theme_colors?: ThemeColors | null;
+}
+
+export type LoginHistoryEvent =
+  | 'login_success'
+  | 'login_failed'
+  | 'logout'
+  | 'register'
+  | 'password_reset'
+  | 'account_switch';
+
+export interface LoginHistoryEntry {
+  id: string;
+  timestamp: string;
+  event: LoginHistoryEvent;
+  user_id: string | null;
+  username: string;
+  role: string | null;
+  ip: string;
+  user_agent: string;
+  device_label: string;
+  detail?: string;
+}
+
+export interface SavedSession {
+  id: string;
+  user_id: string;
+  username: string;
+  role: 'admin' | 'user';
+  ip: string;
+  device_label: string;
+  remember_me: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current?: boolean;
 }
 
 export interface ThemeColors {
@@ -224,6 +263,9 @@ export interface SignedFileDownload {
   filename: string;
   size_bytes: number;
   expires_at: string;
+  album_zip_url?: string;
+  album_filename?: string;
+  track_count?: number;
 }
 
 export interface YoutubeFeedChannel {
@@ -246,12 +288,63 @@ export interface YoutubeFeedVideo {
   published: string;
 }
 
+export interface MediaLyricsLine {
+  time: number | null;
+  text: string;
+}
+
+export interface MediaPreviewTrack {
+  id: string;
+  path: string;
+  filename: string;
+  inlineUrl: string;
+  downloadUrl: string;
+  coverUrl?: string;
+  size_bytes: number;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist?: string;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  year?: string;
+  genre?: string;
+  duration?: number | null;
+  bitrate?: number | null;
+  codec?: string;
+  description?: string;
+  sourceUrl?: string;
+  hasLyrics?: boolean;
+  lyricsType?: 'lrc' | 'plain' | 'none';
+  lyricsLines?: MediaLyricsLine[];
+  lyricsRaw?: string;
+}
+
 export interface MediaPreviewItem {
   inlineUrl: string;
   downloadUrl: string;
   filename: string;
   size_bytes: number;
   isAudio: boolean;
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumArtist?: string;
+  year?: string;
+  genre?: string;
+  description?: string;
+  coverUrl?: string;
+  sourceUrl?: string;
+  folderPath?: string;
+  albumZipUrl?: string;
+  albumFilename?: string;
+  duration?: number | null;
+  totalDuration?: number | null;
+  bitrate?: number | null;
+  codec?: string;
+  resolution?: string;
+  activeIndex?: number;
+  tracks?: MediaPreviewTrack[];
 }
 
 export interface StatsOverview {

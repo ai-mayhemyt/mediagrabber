@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a Debian/Ubuntu .deb package for MediaGrabber v2.1.0
+# Build a Debian/Ubuntu .deb package for MediaGrabber v2.2
 # Usage: bash deploy/build-deb.sh [--skip-build]
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="2.1.0"
+VERSION="2.2.0"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 STAGE_DIR="$ROOT_DIR/dist-deb/stage"
 OUT_DEB="$ROOT_DIR/dist-deb/mediagrabber_${VERSION}_${ARCH}.deb"
@@ -98,7 +98,8 @@ set -e
 mkdir -p /var/lib/mediagrabber /tmp/mediagrabber
 chmod 1777 /tmp/mediagrabber
 if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v spotdl >/dev/null 2>&1 || ! command -v gallery-dl >/dev/null 2>&1; then
-  if [ ! -d /opt/mediagrabber/.venv ]; then
+  if [ ! -x /opt/mediagrabber/.venv/bin/pip ]; then
+    rm -rf /opt/mediagrabber/.venv
     python3 -m venv /opt/mediagrabber/.venv || true
   fi
   if [ -x /opt/mediagrabber/.venv/bin/pip ]; then

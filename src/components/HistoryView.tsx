@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Trash2, Download, QrCode, Film, Smartphone, Loader2, X, Play } from 'lucide-react';
+import { Search, Trash2, Download, QrCode, Film, Smartphone, Loader2, X, Play, Music } from 'lucide-react';
 import { HistoryItem, MediaPreviewItem, SignedFileDownload } from '../types';
 
 interface HistoryViewProps {
   items: HistoryItem[];
   searchQuery?: string;
   onClearHistory: () => void;
-  onRegrab: (url: string) => void;
+  onRegrab: (url: string, mode?: 'video' | 'audio') => void;
   onShareQr: (url: string) => void;
   onPreviewMedia?: (media: MediaPreviewItem) => void;
   onNotify?: (type: 'info' | 'success' | 'error', msg: string) => void;
@@ -34,6 +34,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [signedLinks, setSignedLinks] = useState<Record<string, SignedFileDownload>>({});
   const [signingId, setSigningId] = useState<string | null>(null);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [previewingSample, setPreviewingSample] = useState(false);
 
   const formatBytes = (bytes: number) => {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -74,33 +75,44 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     if (!item.file || !onPreviewMedia || previewingId) return;
     setPreviewingId(item.id);
     try {
-      let signed = signedLinks[item.id];
-      if (!signed) {
-        const res = await fetch('/api/files/sign', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ file: item.file }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.url) {
-          onNotify?.('error', data.error || 'File is no longer available on disk.');
-          return;
-        }
-        signed = data as SignedFileDownload;
-        setSignedLinks((prev) => ({ ...prev, [item.id]: signed! }));
-      }
-      const isAudio = /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(signed.filename.toLowerCase());
-      onPreviewMedia({
-        inlineUrl: `${signed.url}&inline=1`,
-        downloadUrl: signed.url,
-        filename: signed.filename,
-        size_bytes: signed.size_bytes,
-        isAudio,
+      const res = await fetch('/api/media/player-context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file: item.file,
+          source_url: item.url,
+          fallback_title: item.title,
+          fallback_thumbnail: item.thumbnail,
+        }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.inlineUrl) {
+        onNotify?.('error', data.error || 'File is no longer available on disk.');
+        return;
+      }
+      onPreviewMedia(data as MediaPreviewItem);
     } catch {
       onNotify?.('error', 'Failed to launch media preview.');
     } finally {
       setPreviewingId(null);
+    }
+  };
+
+  const handlePreviewSampleAlbum = async () => {
+    if (!onPreviewMedia || previewingSample) return;
+    setPreviewingSample(true);
+    try {
+      const res = await fetch('/api/media/sample-preview', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.inlineUrl) {
+        onNotify?.('error', data.error || 'Could not launch sample player.');
+        return;
+      }
+      onPreviewMedia(data as MediaPreviewItem);
+    } catch {
+      onNotify?.('error', 'Failed to launch sample music player.');
+    } finally {
+      setPreviewingSample(false);
     }
   };
 
@@ -163,6 +175,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               }}
             />
           </div>
+          {onPreviewMedia && (
+            <button
+              type="button"
+              disabled={previewingSample}
+              onClick={() => void handlePreviewSampleAlbum()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--mg-card)',
+                borderColor: 'var(--mg-border)',
+                color: 'var(--mg-text)',
+              }}
+              title="Open a live 3-track sample album in the Music & Album Player"
+            >
+              {previewingSample ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Music className="w-3.5 h-3.5" style={{ color: 'var(--mg-accent)' }} />
+              )}
+              <span>Player Example</span>
+            </button>
+          )}
           {items.length > 0 && (
             <button
               type="button"
@@ -178,13 +211,31 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
       {filtered.length === 0 ? (
         <div
-          className="p-12 rounded-xl border text-center"
+          className="p-12 rounded-xl border text-center flex flex-col items-center gap-3"
           style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
         >
-          <p className="text-sm font-medium mb-1">No matching history records</p>
-          <p className="text-xs" style={{ color: 'var(--mg-muted)' }}>
-            Completed downloads from YouTube, Spotify, and Gallery extractors are logged here.
-          </p>
+          <div>
+            <p className="text-sm font-medium mb-1">No matching history records</p>
+            <p className="text-xs" style={{ color: 'var(--mg-muted)' }}>
+              Completed downloads from YouTube, Spotify, and Gallery extractors are logged here.
+            </p>
+          </div>
+          {onPreviewMedia && (
+            <button
+              type="button"
+              disabled={previewingSample}
+              onClick={() => void handlePreviewSampleAlbum()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0 disabled:opacity-50"
+              style={{ backgroundColor: 'var(--mg-accent)' }}
+            >
+              {previewingSample ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Music className="w-3.5 h-3.5" />
+              )}
+              <span>Preview Sample Album Player</span>
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -271,7 +322,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => onRegrab(item.url)}
+                    onClick={() => {
+                      const isAudioHistory =
+                        item.source === 'ytmusic' ||
+                        item.source === 'spotify' ||
+                        /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(item.file || '');
+                      onRegrab(item.url, isAudioHistory ? 'audio' : 'video');
+                    }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
                     style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
                   >
@@ -308,7 +365,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       {formatBytes(signedLinks[item.id].size_bytes)} · valid 1h
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <a
                       href={signedLinks[item.id].url}
                       download={signedLinks[item.id].filename}
@@ -318,6 +375,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <Download className="w-3 h-3" />
                       <span>Save to Device</span>
                     </a>
+                    {signedLinks[item.id].album_zip_url && (
+                      <a
+                        href={signedLinks[item.id].album_zip_url}
+                        download={signedLinks[item.id].album_filename || 'album.zip'}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
+                        style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                        title="Download entire album folder as a .zip archive"
+                      >
+                        <Download className="w-3 h-3" style={{ color: 'var(--mg-accent)' }} />
+                        <span>
+                          Save Album (.zip
+                          {signedLinks[item.id].track_count
+                            ? ` · ${signedLinks[item.id].track_count}`
+                            : ''}
+                          )
+                        </span>
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() =>

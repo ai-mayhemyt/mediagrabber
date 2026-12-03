@@ -85,6 +85,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
   const [signedLinks, setSignedLinks] = useState<Record<string, SignedFileDownload>>({});
   const [signingJobId, setSigningJobId] = useState<string | null>(null);
   const [previewingJobId, setPreviewingJobId] = useState<string | null>(null);
+  const [previewingSample, setPreviewingSample] = useState(false);
   const urlInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -135,35 +136,44 @@ export const QueueView: React.FC<QueueViewProps> = ({
     if (!onPreviewMedia || previewingJobId) return;
     setPreviewingJobId(job.job_id);
     try {
-      let signed = signedLinks[job.job_id];
-      if (!signed) {
-        const res = await fetch('/api/files/sign', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: job.job_id }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.url) {
-          onNotify('error', data.error || 'Media file is unavailable for playback.');
-          return;
-        }
-        signed = data as SignedFileDownload;
-        setSignedLinks((prev) => ({ ...prev, [job.job_id]: signed! }));
-      }
-      const lower = signed.filename.toLowerCase();
-      const isAudio =
-        job.mode === 'audio' || /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(lower);
-      onPreviewMedia({
-        inlineUrl: `${signed.url}&inline=1`,
-        downloadUrl: signed.url,
-        filename: signed.filename,
-        size_bytes: signed.size_bytes,
-        isAudio,
+      const res = await fetch('/api/media/player-context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          job_id: job.job_id,
+          source_url: job.url,
+          fallback_title: job.title,
+          fallback_thumbnail: job.thumbnail,
+        }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.inlineUrl) {
+        onNotify('error', data.error || 'Media file is unavailable for playback.');
+        return;
+      }
+      onPreviewMedia(data as MediaPreviewItem);
     } catch {
       onNotify('error', 'Failed to launch media preview.');
     } finally {
       setPreviewingJobId(null);
+    }
+  };
+
+  const handlePreviewSampleAlbum = async () => {
+    if (!onPreviewMedia || previewingSample) return;
+    setPreviewingSample(true);
+    try {
+      const res = await fetch('/api/media/sample-preview', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.inlineUrl) {
+        onNotify('error', data.error || 'Could not launch sample player.');
+        return;
+      }
+      onPreviewMedia(data as MediaPreviewItem);
+    } catch {
+      onNotify('error', 'Failed to launch sample music player.');
+    } finally {
+      setPreviewingSample(false);
     }
   };
 
@@ -645,13 +655,35 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
         {jobs.length === 0 ? (
           <div
-            className="p-12 rounded-xl border text-center"
+            className="p-12 rounded-xl border text-center flex flex-col items-center gap-3"
             style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
           >
-            <p className="text-sm font-medium mb-1">No download jobs in queue</p>
-            <p className="text-xs" style={{ color: 'var(--mg-muted)' }}>
-              Paste a YouTube, Spotify, Instagram, or TikTok URL above and click Grab to start.
-            </p>
+            <div>
+              <p className="text-sm font-medium mb-1">No download jobs in queue</p>
+              <p className="text-xs" style={{ color: 'var(--mg-muted)' }}>
+                Paste a YouTube, Spotify, Instagram, or TikTok URL above and click Grab to start.
+              </p>
+            </div>
+            {onPreviewMedia && (
+              <button
+                type="button"
+                disabled={previewingSample}
+                onClick={() => void handlePreviewSampleAlbum()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--mg-bg)',
+                  borderColor: 'var(--mg-border)',
+                  color: 'var(--mg-text)',
+                }}
+              >
+                {previewingSample ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Music className="w-3.5 h-3.5" style={{ color: 'var(--mg-accent)' }} />
+                )}
+                <span>Preview Sample Album Player</span>
+              </button>
+            )}
           </div>
         ) : filteredJobs.length === 0 ? (
           <div
@@ -926,7 +958,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
                           {formatBytes(signedLinks[job.job_id].size_bytes)} · valid 1h
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <a
                           href={signedLinks[job.job_id].url}
                           download={signedLinks[job.job_id].filename}
@@ -936,6 +968,24 @@ export const QueueView: React.FC<QueueViewProps> = ({
                           <Download className="w-3 h-3" />
                           <span>Save to Device</span>
                         </a>
+                        {signedLinks[job.job_id].album_zip_url && (
+                          <a
+                            href={signedLinks[job.job_id].album_zip_url}
+                            download={signedLinks[job.job_id].album_filename || 'album.zip'}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
+                            style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                            title="Download entire album folder as a .zip archive"
+                          >
+                            <Download className="w-3 h-3" style={{ color: 'var(--mg-accent)' }} />
+                            <span>
+                              Save Album (.zip
+                              {signedLinks[job.job_id].track_count
+                                ? ` · ${signedLinks[job.job_id].track_count}`
+                                : ''}
+                              )
+                            </span>
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() =>

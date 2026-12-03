@@ -17,6 +17,56 @@ interface NightlyReleaseNote {
 
 const NIGHTLY_RELEASES: NightlyReleaseNote[] = [
   {
+    version: 'v2.2',
+    channel: 'Full Stable Release',
+    date: '2026-12-02',
+    summary:
+      'Studio Music & Album Preview Player with full multi-track album discovery, cover artwork, synchronized .lrc lyrics, Repeat/Shuffle, OS/lockscreen MediaSession controls, full-album .zip Send to Device, ID3/FLAC tag read/write, and spotdl FFmpeg error detection.',
+    items: [
+      {
+        kind: 'new',
+        text: 'Replaced the single-file audio bar with a full Music & Album Preview Player across Queue, History, and Metadata & Cover Editor: discovers and sorts all album tracks with synchronized .lrc lyrics (click-to-seek), Album Info & Description tab, Shuffle, Repeat (Off / All / One), and OS/lockscreen MediaSession controls.',
+      },
+      {
+        kind: 'new',
+        text: 'Added Full-Album "Save Album (.zip)" packaging (/api/files/download-album) alongside single-track downloads in Queue, History, and the Music Player.',
+      },
+      {
+        kind: 'fix',
+        text: 'Caught Spotify spotdl FFmpegError / AudioProviderError / LookupError failures cleanly across grab, grab.ps1, and server.ts instead of falsely marking failed conversions as Completed.',
+      },
+      {
+        kind: 'fix',
+        text: 'Upgraded Metadata & Cover Editor to read embedded ffprobe/ID3/FLAC tags and write updated title, artist, album, date, description, and cover art back into MP3/FLAC/M4A/MP4 files with quick YouTube/Music/Gallery folder buttons.',
+      },
+      {
+        kind: 'fix',
+        text: 'Preserved Audio mode when clicking Grab Again on YT Music/Spotify/audio items in History, and enforced consistent session expiration handling across Queue & History polling.',
+      },
+    ],
+  },
+  {
+    version: 'v2.1.2',
+    channel: 'Full Stable Release',
+    date: '2026-11-29',
+    summary:
+      'Fix release addressing persistent login sessions & audit history, password resets for admin & normal users (UI + SSH CLI), reliable FFmpeg & Settings output-path resolution across yt-dlp/spotdl/gallery-dl, and Linux systemd upgrade handling.',
+    items: [
+      {
+        kind: 'fix',
+        text: 'Fixed FFmpeg detection and output path routing in grab & server.ts: always passes --ffmpeg-location / --ffmpeg, moves finished media to configured Settings paths, fails cleanly instead of marking .f140 temp fragments done, and prevents directory collisions in PATH resolution.',
+      },
+      {
+        kind: 'new',
+        text: 'Added persistent HttpOnly session storage (sessions.json), persistent login & security audit log (login_history.json), and in-UI + SSH CLI (mediagrabber --reset-password / --list-users) password resets for both admin and standard accounts.',
+      },
+      {
+        kind: 'fix',
+        text: 'Updated deploy/install-linux.sh to prevent checking out older release tags when mediagrabber branch is newer, stop stale processes holding port 3000 before rebuilding, and restart mediagrabber.service cleanly.',
+      },
+    ],
+  },
+  {
     version: 'v2.1',
     channel: 'Full Stable Release',
     date: '2026-11-24',

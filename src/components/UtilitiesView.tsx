@@ -24,13 +24,20 @@ import {
   CheckCircle2,
   AlertTriangle,
   Wrench,
+  KeyRound,
+  History,
+  MonitorSmartphone,
+  ShieldOff,
 } from 'lucide-react';
 import {
   ArchiveEntry,
   DependencyHealthReport,
+  LoginHistoryEntry,
   MediaFileItem,
+  MediaPreviewItem,
   NetwatchStatus,
   RadioStation,
+  SavedSession,
   StatsOverview,
   UserAccount,
   VersionInfo,
@@ -39,6 +46,7 @@ import {
 interface UtilitiesViewProps {
   currentUser: UserAccount | null;
   onEditMetadata: (item: MediaFileItem, onUpdated: () => void) => void;
+  onPreviewMedia?: (media: MediaPreviewItem) => void;
   onUserSwitched: () => void;
   onQueueBatch: (urls: string[], mode: 'video' | 'audio') => Promise<string[]>;
   onStorageRefresh: () => void;
@@ -84,6 +92,7 @@ function parseUrlsFromTextFile(raw: string): { urls: string[]; skipped: number }
 export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   currentUser,
   onEditMetadata,
+  onPreviewMedia,
   onUserSwitched,
   onQueueBatch,
   onStorageRefresh,
@@ -108,10 +117,16 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [autoDedupSchedule, setAutoDedupSchedule] = useState<'off' | 'daily' | 'weekly'>('off');
   const [autoDedupSummary, setAutoDedupSummary] = useState<string | null>(null);
 
-  // Metadata Editor
+  // Metadata Editor & Library presets
+  const [libraryPaths, setLibraryPaths] = useState<{
+    youtube?: string;
+    music?: string;
+    gallery?: string;
+  }>({});
   const [editorFolder, setEditorFolder] = useState('/tmp/mediagrabber-workspace');
   const [mediaFiles, setMediaFiles] = useState<MediaFileItem[]>([]);
   const [scanningFiles, setScanningFiles] = useState(false);
+  const [previewingPath, setPreviewingPath] = useState<string | null>(null);
 
   // Archive
   const [archiveEntries, setArchiveEntries] = useState<ArchiveEntry[]>([]);
@@ -129,11 +144,19 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [playingUrl, setPlayingUrl] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Users
+  // Users, Sessions & Login History
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [resetTargetUser, setResetTargetUser] = useState<UserAccount | null>(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const [resetPasswordConfirm, setResetPasswordConfirm] = useState('');
+  const [resetClear2fa, setResetClear2fa] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [activeSessions, setActiveSessions] = useState<SavedSession[]>([]);
+  const [loginHistory, setLoginHistory] = useState<LoginHistoryEntry[]>([]);
+  const [loadingAuthLogs, setLoadingAuthLogs] = useState(false);
 
   // Server Manager
   const [serverTools, setServerTools] = useState<{ id: string; name: string }[]>([]);
@@ -141,10 +164,10 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [netwatch, setNetwatch] = useState<NetwatchStatus | null>(null);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const [checkingVersion, setCheckingVersion] = useState(false);
+  const [updatingDeps, setUpdatingDeps] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [depReport, setDepReport] = useState<DependencyHealthReport | null>(null);
   const [loadingDeps, setLoadingDeps] = useState(false);
-  const [updatingDeps, setUpdatingDeps] = useState<string | null>(null);
   const [depUpdateLog, setDepUpdateLog] = useState<string>('');
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -158,13 +181,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const batchFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const scanEditorFiles = async () => {
+  const scanEditorFiles = async (folderOverride?: string) => {
+    const targetFolder = typeof folderOverride === 'string' ? folderOverride : editorFolder;
     setScanningFiles(true);
     try {
       const res = await fetch('/api/metadata/editor/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: editorFolder }),
+        body: JSON.stringify({ folder: targetFolder }),
       });
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -176,6 +200,33 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       onNotify('error', 'Failed to scan media folder');
     } finally {
       setScanningFiles(false);
+    }
+  };
+
+  const previewEditorFile = async (item: MediaFileItem) => {
+    if (!onPreviewMedia || previewingPath) return;
+    setPreviewingPath(item.path);
+    try {
+      const res = await fetch('/api/media/player-context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file: item.path,
+          select_exact_track: true,
+          fallback_title: item.title,
+          fallback_thumbnail: item.cover_url,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.inlineUrl) {
+        onNotify('error', data.error || 'Could not open media player.');
+        return;
+      }
+      onPreviewMedia(data as MediaPreviewItem);
+    } catch {
+      onNotify('error', 'Failed to launch media preview.');
+    } finally {
+      setPreviewingPath(null);
     }
   };
 
@@ -212,12 +263,27 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   };
 
   const loadUsers = async () => {
+    setLoadingAuthLogs(true);
     try {
-      const res = await fetch('/api/users');
-      const data = await res.json();
+      const [usersRes, sessRes, histRes] = await Promise.all([
+        fetch('/api/users', { cache: 'no-store' }),
+        fetch('/api/auth/sessions?scope=all', { cache: 'no-store' }),
+        fetch('/api/auth/login-history?limit=100', { cache: 'no-store' }),
+      ]);
+      const data = await usersRes.json().catch(() => []);
       setUsers(Array.isArray(data) ? data : []);
+      if (sessRes.ok) {
+        const sData = await sessRes.json().catch(() => ({}));
+        setActiveSessions(Array.isArray(sData.sessions) ? sData.sessions : []);
+      }
+      if (histRes.ok) {
+        const hData = await histRes.json().catch(() => ({}));
+        setLoginHistory(Array.isArray(hData.entries) ? hData.entries : []);
+      }
     } catch {
       // ignore
+    } finally {
+      setLoadingAuthLogs(false);
     }
   };
 
@@ -396,6 +462,13 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     fetch('/api/settings')
       .then((r) => (r.ok ? r.json() : null))
       .then((s) => {
+        if (s) {
+          setLibraryPaths({
+            youtube: s.yt_base_path || '',
+            music: s.music_base_path || '',
+            gallery: s.gallery_base_path || '',
+          });
+        }
         if (s?.yt_base_path) {
           setDedupTarget(s.yt_base_path);
           setEditorFolder(s.yt_base_path);
@@ -644,6 +717,85 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       onUserSwitched();
       onNotify('success', 'Switched active workspace user.');
     }
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTargetUser) return;
+    if (resetPasswordVal.length < 8) {
+      onNotify('error', 'New password must be at least 8 characters.');
+      return;
+    }
+    if (resetPasswordVal !== resetPasswordConfirm) {
+      onNotify('error', 'Passwords do not match.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await fetch('/api/users/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: resetTargetUser.id,
+          new_password: resetPasswordVal,
+          confirm_password: resetPasswordConfirm,
+          clear_2fa: resetClear2fa,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotify('error', data.error || 'Failed to reset password.');
+        return;
+      }
+      onNotify('success', data.message || `Password reset for '${resetTargetUser.username}'.`);
+      setResetTargetUser(null);
+      setResetPasswordVal('');
+      setResetPasswordConfirm('');
+      setResetClear2fa(false);
+      void loadUsers();
+    } catch {
+      onNotify('error', 'Failed to reset password.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    try {
+      const res = await fetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        onNotify('error', data.error || 'Failed to revoke session.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data.revoked_current) {
+        onUserSwitched();
+        return;
+      }
+      onNotify('info', 'Saved session revoked.');
+      void loadUsers();
+    } catch {
+      onNotify('error', 'Failed to revoke session.');
+    }
+  };
+
+  const handleClearLoginHistory = () => {
+    onConfirm(
+      'Clear Login History',
+      'Delete all saved login and security history records?',
+      async () => {
+        const res = await fetch('/api/auth/login-history/clear', { method: 'POST' });
+        if (res.ok) {
+          setLoginHistory([]);
+          onNotify('info', 'Login history cleared.');
+        } else {
+          onNotify('error', 'Failed to clear login history.');
+        }
+      }
+    );
   };
 
   const handleRunServerTool = async (id: string) => {
@@ -983,6 +1135,35 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 {autoDedupSummary ? ` · ${autoDedupSummary}` : ''}
               </span>
             </div>
+            {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span style={{ color: 'var(--mg-muted)' }}>Libraries:</span>
+                {[
+                  { label: 'YouTube', path: libraryPaths.youtube },
+                  { label: 'Music', path: libraryPaths.music },
+                  { label: 'Gallery', path: libraryPaths.gallery },
+                ]
+                  .filter((p) => p.path)
+                  .map((preset) => {
+                    const active = dedupTarget === preset.path;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setDedupTarget(preset.path!)}
+                        className="px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--mg-accent)' : 'var(--mg-bg)',
+                          borderColor: active ? 'var(--mg-accent)' : 'var(--mg-border)',
+                          color: active ? '#ffffff' : 'var(--mg-text)',
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
             <div className="flex flex-col sm:flex-row gap-2.5">
               <input
                 type="text"
@@ -1074,6 +1255,39 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             </p>
           </div>
 
+          {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span style={{ color: 'var(--mg-muted)' }}>Quick Folders:</span>
+              {[
+                { label: 'YouTube', path: libraryPaths.youtube },
+                { label: 'Music', path: libraryPaths.music },
+                { label: 'Gallery', path: libraryPaths.gallery },
+              ]
+                .filter((p) => p.path)
+                .map((preset) => {
+                  const active = editorFolder === preset.path;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setEditorFolder(preset.path!);
+                        void scanEditorFiles(preset.path!);
+                      }}
+                      className="px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--mg-accent)' : 'var(--mg-bg)',
+                        borderColor: active ? 'var(--mg-accent)' : 'var(--mg-border)',
+                        color: active ? '#ffffff' : 'var(--mg-text)',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <input
               type="text"
@@ -1085,7 +1299,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             <button
               type="button"
               disabled={scanningFiles}
-              onClick={scanEditorFiles}
+              onClick={() => void scanEditorFiles()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
               style={{ backgroundColor: 'var(--mg-accent)' }}
             >
@@ -1139,19 +1353,37 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onEditMetadata(item, scanEditorFiles)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
-                    style={{
-                      backgroundColor: 'var(--mg-card)',
-                      borderColor: 'var(--mg-border)',
-                      color: 'var(--mg-text)',
-                    }}
-                  >
-                    <Pencil className="w-3 h-3" />
-                    <span>Edit</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onPreviewMedia && (
+                      <button
+                        type="button"
+                        disabled={previewingPath === item.path}
+                        onClick={() => void previewEditorFile(item)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--mg-card)',
+                          borderColor: 'var(--mg-border)',
+                          color: 'var(--mg-text)',
+                        }}
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>{previewingPath === item.path ? 'Loading...' : 'Preview'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onEditMetadata(item, scanEditorFiles)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
+                      style={{
+                        backgroundColor: 'var(--mg-card)',
+                        borderColor: 'var(--mg-border)',
+                        color: 'var(--mg-text)',
+                      }}
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -1419,121 +1651,344 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       )}
 
       {activeTab === 'users' && isAdmin && (
-        <section
-          className="p-5 rounded-xl border flex flex-col gap-5"
-          style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
-        >
-          <div>
-            <h2 className="font-display text-sm font-semibold flex items-center gap-2">
-              <Users className="w-4 h-4" />
-              <span>User Management</span>
-            </h2>
-            <p className="text-xs mt-1" style={{ color: 'var(--mg-muted)' }}>
-              Add, remove, or switch active workspace accounts. Administrators have full access to settings and library tools.
-            </p>
-          </div>
+        <div className="flex flex-col gap-5">
+          <section
+            className="p-5 rounded-xl border flex flex-col gap-5"
+            style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
+          >
+            <div>
+              <h2 className="font-display text-sm font-semibold flex items-center gap-2">
+                <Users className="w-4 h-4" />
+                <span>User Management</span>
+              </h2>
+              <p className="text-xs mt-1" style={{ color: 'var(--mg-muted)' }}>
+                Add, remove, reset passwords, or switch active workspace accounts for both Administrators and Standard Users.
+              </p>
+            </div>
 
-          <div className="divide-y rounded-lg border" style={{ borderColor: 'var(--mg-border)' }}>
-            {users.map((u) => {
-              const isCurrent = u.id === currentUser?.id;
-              return (
-                <div
-                  key={u.id}
-                  className="flex flex-wrap items-center justify-between gap-3 p-3"
-                  style={{ borderColor: 'var(--mg-border)' }}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={u.avatar}
-                      alt={u.display_name}
-                      referrerPolicy="no-referrer"
-                      className="w-8 h-8 rounded-full object-cover border"
-                      style={{ borderColor: 'var(--mg-border)' }}
-                    />
-                    <div>
-                      <div className="text-sm font-medium" style={{ color: 'var(--mg-text)' }}>
-                        {u.display_name}{' '}
-                        <span className="font-mono text-xs" style={{ color: 'var(--mg-muted)' }}>
-                          (@{u.username})
-                        </span>
+            <div className="divide-y rounded-lg border" style={{ borderColor: 'var(--mg-border)' }}>
+              {users.map((u) => {
+                const isCurrent = u.id === currentUser?.id;
+                const isResetting = resetTargetUser?.id === u.id;
+                return (
+                  <div key={u.id} className="flex flex-col" style={{ borderColor: 'var(--mg-border)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={u.avatar}
+                          alt={u.display_name}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-full object-cover border"
+                          style={{ borderColor: 'var(--mg-border)' }}
+                        />
+                        <div>
+                          <div className="text-sm font-medium" style={{ color: 'var(--mg-text)' }}>
+                            {u.display_name}{' '}
+                            <span className="font-mono text-xs" style={{ color: 'var(--mg-muted)' }}>
+                              (@{u.username})
+                            </span>
+                          </div>
+                          <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
+                            {u.role === 'admin' ? 'Administrator' : 'Standard User'}
+                            <span aria-hidden="true"> · </span>
+                            <span>2FA {u.totp_enabled ? 'Enabled' : 'Disabled'}</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
-                        {u.role === 'admin' ? 'Administrator' : 'Standard User'}
-                        <span aria-hidden="true"> · </span>
-                        <span>2FA {u.totp_enabled ? 'Enabled' : 'Disabled'}</span>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isCurrent && (
+                          <span className="text-xs font-medium text-emerald-500 px-2">Active Session</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isResetting) {
+                              setResetTargetUser(null);
+                            } else {
+                              setResetTargetUser(u);
+                              setResetPasswordVal('');
+                              setResetPasswordConfirm('');
+                              setResetClear2fa(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
+                          style={{
+                            borderColor: isResetting ? 'var(--mg-accent)' : 'var(--mg-border)',
+                            color: isResetting ? 'var(--mg-accent)' : 'var(--mg-text)',
+                          }}
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>{isResetting ? 'Cancel Reset' : 'Reset Password'}</span>
+                        </button>
+                        {!isCurrent && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchUser(u.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
+                              style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                            >
+                              <UserCheck className="w-3 h-3" />
+                              <span>Switch To</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveUser(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs text-red-500 border-red-500/40 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remove</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2">
-                    {isCurrent ? (
-                      <span className="text-xs font-medium text-emerald-500 px-2">Active Session</span>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchUser(u.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
-                          style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-                        >
-                          <UserCheck className="w-3 h-3" />
-                          <span>Switch To</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveUser(u)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs text-red-500 border-red-500/40 whitespace-nowrap shrink-0"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Remove</span>
-                        </button>
-                      </>
+                    {isResetting && (
+                      <form
+                        onSubmit={handleAdminResetPassword}
+                        className="px-3 pb-3 pt-2 border-t flex flex-col gap-2.5"
+                        style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+                      >
+                        <div className="text-xs font-semibold">
+                          Reset Password for <span className="font-mono">@{u.username}</span> ({u.role})
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            value={resetPasswordVal}
+                            onChange={(e) => setResetPasswordVal(e.target.value)}
+                            placeholder="New password (min 8 chars)"
+                            className="px-3 py-1.5 rounded-lg border text-xs outline-none"
+                            style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                          />
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            value={resetPasswordConfirm}
+                            onChange={(e) => setResetPasswordConfirm(e.target.value)}
+                            placeholder="Confirm new password"
+                            className="px-3 py-1.5 rounded-lg border text-xs outline-none"
+                            style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {u.totp_enabled ? (
+                            <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--mg-muted)' }}>
+                              <input
+                                type="checkbox"
+                                checked={resetClear2fa}
+                                onChange={(e) => setResetClear2fa(e.target.checked)}
+                                className="accent-[var(--mg-accent)]"
+                              />
+                              <span>Also disable 2FA on this account</span>
+                            </label>
+                          ) : (
+                            <span className="text-[11px]" style={{ color: 'var(--mg-muted)' }}>
+                              Existing saved sessions for other devices will be signed out.
+                            </span>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={resetBusy}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white disabled:opacity-50"
+                            style={{ backgroundColor: 'var(--mg-accent)' }}
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>{resetBusy ? 'Updating...' : 'Update Password'}</span>
+                          </button>
+                        </div>
+                      </form>
                     )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
 
-          <form onSubmit={handleAddUser} className="pt-4 border-t flex flex-col sm:flex-row gap-2.5" style={{ borderColor: 'var(--mg-border)' }}>
-            <input
-              type="text"
-              required
-              value={newUsername}
-              onChange={(e) => setNewUsername(e.target.value)}
-              placeholder="Username"
-              className="flex-1 px-3 py-2 rounded-lg border text-xs outline-none"
-              style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-            />
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Password (min 8 chars)"
-              className="flex-1 px-3 py-2 rounded-lg border text-xs outline-none"
-              style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-            />
-            <select
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
-              className="px-3 py-2 rounded-lg border text-xs outline-none"
-              style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
-            >
-              <option value="user">Standard User</option>
-              <option value="admin">Administrator</option>
-            </select>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
-              style={{ backgroundColor: 'var(--mg-accent)' }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add User</span>
-            </button>
-          </form>
-        </section>
+            <form onSubmit={handleAddUser} className="pt-4 border-t flex flex-col sm:flex-row gap-2.5" style={{ borderColor: 'var(--mg-border)' }}>
+              <input
+                type="text"
+                required
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                placeholder="Username"
+                className="flex-1 px-3 py-2 rounded-lg border text-xs outline-none"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Password (min 8 chars)"
+                className="flex-1 px-3 py-2 rounded-lg border text-xs outline-none"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              />
+              <select
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
+                className="px-3 py-2 rounded-lg border text-xs outline-none"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              >
+                <option value="user">Standard User</option>
+                <option value="admin">Administrator</option>
+              </select>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                style={{ backgroundColor: 'var(--mg-accent)' }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add User</span>
+              </button>
+            </form>
+          </section>
+
+          <section
+            className="p-5 rounded-xl border flex flex-col gap-4"
+            style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold flex items-center gap-2">
+                  <MonitorSmartphone className="w-4 h-4" />
+                  <span>Saved Login Sessions</span>
+                </h2>
+                <p className="text-xs mt-1" style={{ color: 'var(--mg-muted)' }}>
+                  Persistent sessions saved on disk across server restarts. Revoke any device to sign it out immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingAuthLogs}
+                onClick={() => void loadUsers()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
+                style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingAuthLogs ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div className="divide-y rounded-lg border max-h-64 overflow-y-auto" style={{ borderColor: 'var(--mg-border)' }}>
+              {activeSessions.length === 0 ? (
+                <div className="p-6 text-center text-xs" style={{ color: 'var(--mg-muted)' }}>
+                  No persisted sessions active.
+                </div>
+              ) : (
+                activeSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    style={{ borderColor: 'var(--mg-border)' }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium flex flex-wrap items-center gap-2">
+                        <span className="font-mono">@{sess.username}</span>
+                        <span style={{ color: 'var(--mg-muted)' }}>{sess.device_label}</span>
+                        {sess.is_current && (
+                          <span className="text-[11px] font-semibold text-emerald-500">Current Browser</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono mt-0.5" style={{ color: 'var(--mg-muted)' }}>
+                        IP: {sess.ip} · Last active: {new Date(sess.last_seen_at).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeSession(sess.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs text-red-500 border-red-500/40 whitespace-nowrap shrink-0"
+                    >
+                      <ShieldOff className="w-3 h-3" />
+                      <span>Revoke</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section
+            className="p-5 rounded-xl border flex flex-col gap-4"
+            style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold flex items-center gap-2">
+                  <History className="w-4 h-4" />
+                  <span>Login &amp; Security History</span>
+                </h2>
+                <p className="text-xs mt-1" style={{ color: 'var(--mg-muted)' }}>
+                  Persistent audit log of sign-ins, failed attempts, logouts, and password resets saved across restarts.
+                </p>
+              </div>
+              {loginHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearLoginHistory}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs text-red-500 border-red-500/40 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear History</span>
+                </button>
+              )}
+            </div>
+
+            <div className="divide-y rounded-lg border max-h-80 overflow-y-auto" style={{ borderColor: 'var(--mg-border)' }}>
+              {loginHistory.length === 0 ? (
+                <div className="p-6 text-center text-xs" style={{ color: 'var(--mg-muted)' }}>
+                  No login events recorded yet.
+                </div>
+              ) : (
+                loginHistory.map((entry) => {
+                  const eventColor =
+                    entry.event === 'login_failed'
+                      ? 'text-red-400'
+                      : entry.event === 'password_reset'
+                      ? 'text-amber-400'
+                      : entry.event === 'logout'
+                      ? 'text-slate-400'
+                      : 'text-emerald-400';
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      style={{ borderColor: 'var(--mg-border)' }}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`font-mono font-semibold uppercase text-[11px] ${eventColor}`}>
+                            {entry.event.replace('_', ' ')}
+                          </span>
+                          <span className="font-mono font-medium">@{entry.username}</span>
+                          {entry.role && (
+                            <span className="text-[11px]" style={{ color: 'var(--mg-muted)' }}>
+                              ({entry.role})
+                            </span>
+                          )}
+                          {entry.detail && (
+                            <span style={{ color: 'var(--mg-muted)' }}>— {entry.detail}</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono mt-0.5" style={{ color: 'var(--mg-muted)' }}>
+                          {entry.device_label} · IP {entry.ip}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--mg-muted)' }}>
+                        {new Date(entry.timestamp).toLocaleString()}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
       )}
 
       {activeTab === 'stats' && (
@@ -1819,7 +2274,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
                   href="/api/server/export-bundle?format=zip"
-                  download="mediagrabber-v2.1.zip"
+                  download="mediagrabber-v2.2.zip"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: 'var(--mg-bg)',
@@ -1922,13 +2377,13 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
                   Current Build ({versionInfo?.channel === 'nightly' ? 'Nightly' : 'Release'}{versionInfo?.platform ? ` · ${versionInfo.platform}` : ''}{versionInfo?.is_binary ? ' · Standalone Binary' : ''})
                 </div>
-                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.current || 'v2.1'}</div>
+                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.current || 'v2.2'}</div>
               </div>
               <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}>
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
                   Latest {(versionInfo?.selected_channel ?? 'stable') === 'stable' ? 'Full Release' : 'Nightly Pre-Release'}
                 </div>
-                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.latest || 'v2.1'}</div>
+                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.latest || 'v2.2'}</div>
               </div>
               <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}>
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>Last Checked</div>

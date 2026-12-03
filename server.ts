@@ -6,6 +6,10 @@ import path from 'path';
 import crypto from 'crypto';
 import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import net from 'net';
+import tls from 'tls';
+import readline from 'readline';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import * as webpush from 'web-push';
@@ -60,7 +64,7 @@ function resolvePort(): number {
   return Number(process.env.PORT) || 3000;
 }
 
-const BASE_APP_VERSION = 'v2.1';
+const BASE_APP_VERSION = 'v2.2';
 
 function detectPlatformSuffix(): string {
   if (process.platform === 'linux') return 'Linux';
@@ -130,6 +134,10 @@ const RADIOS_FILE = path.join(STATE_DIR, 'radios.json');
 const HISTORY_FILE = path.join(STATE_DIR, 'history.json');
 const QUEUE_FILE = path.join(STATE_DIR, 'queue.json');
 const USERS_FILE = path.join(STATE_DIR, 'users.json');
+const SESSIONS_FILE = path.join(STATE_DIR, 'sessions.json');
+const LOGIN_HISTORY_FILE = path.join(STATE_DIR, 'login_history.json');
+const PASSWORD_RESETS_FILE = path.join(STATE_DIR, 'password_resets.json');
+const RECOVERY_CODE_FILE = path.join(STATE_DIR, 'RECOVERY_CODE.txt');
 const SCHEDULE_FILE = path.join(STATE_DIR, 'scheduled_jobs.json');
 const TOKENS_FILE = path.join(STATE_DIR, 'api_tokens.json');
 const NETWATCH_FILE = path.join(STATE_DIR, 'netwatch.json');
@@ -145,7 +153,36 @@ const DEFAULT_YT_THUMB = '/src/assets/images/cover_youtube_sample_1795453949069.
 const DEFAULT_MUSIC_THUMB = '/src/assets/images/cover_music_album_1795453947963.jpg';
 const DEFAULT_GALLERY_THUMB = '/src/assets/images/cover_gallery_sample_1795453948674.jpg';
 
-const MEDIA_EXTS = new Set(['.mp4', '.webm', '.mkv', '.mp3', '.flac', '.m4a', '.opus']);
+const AUDIO_EXTS = new Set(['.mp3', '.flac', '.m4a', '.opus', '.ogg', '.wav', '.aac']);
+const MEDIA_EXTS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', ...AUDIO_EXTS]);
+const GALLERY_MEDIA_EXTS = new Set([
+  ...MEDIA_EXTS,
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+]);
+
+function isWritableDirectoryPath(dirPath: unknown): boolean {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  let current = path.resolve(dirPath.trim());
+  for (let i = 0; i < 32; i++) {
+    if (fs.existsSync(current)) {
+      try {
+        if (!fs.statSync(current).isDirectory()) return false;
+        fs.accessSync(current, fs.constants.W_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
 
 function ensureDirs() {
   for (const dir of [
@@ -218,14 +255,92 @@ function isSafeLibraryBasePath(dirPath: unknown): string | null {
   return resolved;
 }
 
+interface ResolvedBaseDirInfo {
+  dir: string;
+  configuredDir: string | null;
+  writable: boolean;
+  error?: string;
+}
+
+function resolveJobBaseDirDetailed(engine: string, settings: any): ResolvedBaseDirInfo {
+  const fallback =
+    engine === 'SPOTIFY' || engine === 'YT MUSIC'
+      ? MUSIC_DIR
+      : engine === 'GALLERY'
+      ? GALLERY_DIR
+      : YT_DIR;
+  const rawConfigured =
+    engine === 'SPOTIFY' || engine === 'YT MUSIC'
+      ? settings?.music_base_path
+      : engine === 'GALLERY'
+      ? settings?.gallery_base_path
+      : settings?.yt_base_path;
+  const rawTrimmed = typeof rawConfigured === 'string' ? rawConfigured.trim() : '';
+  const configured = isSafeLibraryBasePath(rawTrimmed);
+
+  if (rawTrimmed && !configured) {
+    return {
+      dir: fallback,
+      configuredDir: rawTrimmed,
+      writable: false,
+      error: `Configured path "${rawTrimmed}" points to a restricted system directory.`,
+    };
+  }
+
+  if (configured) {
+    try {
+      fs.mkdirSync(configured, { recursive: true });
+      fs.accessSync(configured, fs.constants.W_OK);
+      return { dir: configured, configuredDir: configured, writable: true };
+    } catch (err: any) {
+      return {
+        dir: configured,
+        configuredDir: configured,
+        writable: false,
+        error: `Configured path "${configured}" is not writable by this service user (${err?.message || 'permission denied'}).`,
+      };
+    }
+  }
+
+  try {
+    fs.mkdirSync(fallback, { recursive: true });
+  } catch {
+    // ignore
+  }
+  return { dir: fallback, configuredDir: null, writable: isWritableDirectoryPath(fallback) };
+}
+
 function resolveJobBaseDir(engine: string, settings: any): string {
-  if (engine === 'SPOTIFY' || engine === 'YT MUSIC') {
-    return isSafeLibraryBasePath(settings?.music_base_path) || MUSIC_DIR;
+  const info = resolveJobBaseDirDetailed(engine, settings);
+  if (info.configuredDir && info.writable) return info.dir;
+  if (info.configuredDir && !info.writable) return info.configuredDir;
+  return info.dir;
+}
+
+function isUnmergedFragmentFile(filePath: string): boolean {
+  const base = path.basename(filePath);
+  return /\.f\d{2,4}\.[^.]+$/i.test(base) || /\.temp\.[^.]+$/i.test(base) || /\.(part|ytdl)$/i.test(base);
+}
+
+function isTempGrabPath(filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  const tmpGrabRoot = path.resolve(SYSTEM_TMP_GRAB_DIR);
+  const workspaceTmpRoot = path.resolve(TMP_DIR);
+  if (IS_WINDOWS) {
+    const rLow = resolved.toLowerCase();
+    return (
+      rLow === tmpGrabRoot.toLowerCase() ||
+      rLow.startsWith(tmpGrabRoot.toLowerCase() + path.sep) ||
+      rLow === workspaceTmpRoot.toLowerCase() ||
+      rLow.startsWith(workspaceTmpRoot.toLowerCase() + path.sep)
+    );
   }
-  if (engine === 'GALLERY') {
-    return isSafeLibraryBasePath(settings?.gallery_base_path) || GALLERY_DIR;
-  }
-  return isSafeLibraryBasePath(settings?.yt_base_path) || YT_DIR;
+  return (
+    resolved === tmpGrabRoot ||
+    resolved.startsWith(tmpGrabRoot + path.sep) ||
+    resolved === workspaceTmpRoot ||
+    resolved.startsWith(workspaceTmpRoot + path.sep)
+  );
 }
 
 function getAllowedLibraryRoots(settings?: any): string[] {
@@ -329,23 +444,114 @@ function getWinExtraToolDirs(): string[] {
   return dirs.filter(Boolean);
 }
 
+function resolveNodeRuntimeBin(): string | null {
+  if (process.env.GRAB_NODE_BIN && fs.existsSync(process.env.GRAB_NODE_BIN)) {
+    return process.env.GRAB_NODE_BIN;
+  }
+  if (!IS_PACKAGED_BINARY && process.execPath && /node(\.exe)?$/i.test(path.basename(process.execPath))) {
+    return process.execPath;
+  }
+  return resolveExecutable('node');
+}
+
 function buildToolEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const nodeBin =
+    process.env.GRAB_NODE_BIN ||
+    (!IS_PACKAGED_BINARY && process.execPath && /node(\.exe)?$/i.test(path.basename(process.execPath))
+      ? process.execPath
+      : '');
+  const ffmpegBin =
+    (process.env.GRAB_FFMPEG_BIN && fs.existsSync(process.env.GRAB_FFMPEG_BIN) ? process.env.GRAB_FFMPEG_BIN : null) ||
+    resolveExecutable('ffmpeg');
+  const ffprobeBin =
+    (process.env.GRAB_FFPROBE_BIN && fs.existsSync(process.env.GRAB_FFPROBE_BIN) ? process.env.GRAB_FFPROBE_BIN : null) ||
+    resolveExecutable('ffprobe');
+
   if (IS_WINDOWS) {
     const winExtras = getWinExtraToolDirs();
+    const ffmpegDirs = [
+      ffmpegBin ? path.dirname(ffmpegBin) : '',
+      ffprobeBin ? path.dirname(ffprobeBin) : '',
+    ].filter(Boolean);
     const basePath = process.env.PATH || process.env.Path || '';
-    const mergedPath = [...winExtras, basePath].filter(Boolean).join(path.delimiter);
+    const mergedPath = Array.from(
+      new Set([...ffmpegDirs, ...winExtras, ...basePath.split(path.delimiter)].filter(Boolean))
+    ).join(path.delimiter);
     return {
       ...process.env,
       PATH: mergedPath,
+      GRAB_ARCHIVE_FILE: ARCHIVE_FILE,
+      GRAB_STATE_DIR: STATE_DIR,
+      ...(nodeBin ? { GRAB_NODE_BIN: nodeBin } : {}),
+      ...(ffmpegBin ? { GRAB_FFMPEG_BIN: ffmpegBin } : {}),
+      ...(ffprobeBin ? { GRAB_FFPROBE_BIN: ffprobeBin } : {}),
       ...(extra || {}),
     };
   }
+  const snapRoot = process.env.SNAP || '';
+  const snapOverlayLib = process.env.SNAP_USER_COMMON
+    ? path.join(process.env.SNAP_USER_COMMON, 'extractors', 'lib')
+    : snapRoot
+    ? path.join(SNAP_DATA_DIR || WORKSPACE_ROOT, 'extractors', 'lib')
+    : '';
+  const snapOverlayBin = snapOverlayLib ? path.join(snapOverlayLib, 'bin') : '';
+  const snapUsrBin = snapRoot ? path.join(snapRoot, 'usr', 'bin') : '';
+  const snapBin = snapRoot ? path.join(snapRoot, 'bin') : '';
   const localBin = path.join(os.homedir(), '.local', 'bin');
-  const basePath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin';
-  const mergedPath = [localBin, '/usr/local/bin', basePath].filter(Boolean).join(path.delimiter);
+  const denoBin = path.join(os.homedir(), '.deno', 'bin');
+  const appVenvBin = path.join(APP_ROOT, '.venv', 'bin');
+  const pkgVenvBin = path.join(PACKAGE_ROOT, '.venv', 'bin');
+  const basePathDirs = (process.env.PATH || '/usr/local/bin:/usr/bin:/bin')
+    .split(path.delimiter)
+    .filter(Boolean);
+  const mergedPath = Array.from(
+    new Set(
+      [
+        ffmpegBin ? path.dirname(ffmpegBin) : '',
+        snapOverlayBin,
+        snapUsrBin,
+        snapBin,
+        localBin,
+        denoBin,
+        appVenvBin,
+        pkgVenvBin,
+        '/opt/mediagrabber/.venv/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+        '/snap/bin',
+        '/opt/homebrew/bin',
+        '/home/linuxbrew/.linuxbrew/bin',
+        ...basePathDirs,
+      ].filter(Boolean)
+    )
+  ).join(path.delimiter);
+  const existingPyPath = process.env.PYTHONPATH || '';
+  const mergedPyPath = snapOverlayLib
+    ? [snapOverlayLib, existingPyPath].filter(Boolean).join(path.delimiter)
+    : existingPyPath;
+  const snapLibDirs = snapRoot
+    ? ['x86_64-linux-gnu', 'aarch64-linux-gnu', 'arm-linux-gnueabihf'].flatMap((arch) => [
+        path.join(snapRoot, 'usr', 'lib', arch),
+        path.join(snapRoot, 'usr', 'lib', arch, 'pulseaudio'),
+        path.join(snapRoot, 'usr', 'lib', arch, 'blas'),
+        path.join(snapRoot, 'usr', 'lib', arch, 'lapack'),
+        path.join(snapRoot, 'lib', arch),
+      ]).filter((d) => fs.existsSync(d))
+    : [];
+  const mergedLdLib = snapLibDirs.length
+    ? Array.from(new Set([...snapLibDirs, ...(process.env.LD_LIBRARY_PATH || '').split(path.delimiter)].filter(Boolean))).join(path.delimiter)
+    : process.env.LD_LIBRARY_PATH || '';
   return {
     ...process.env,
     PATH: mergedPath,
+    ...(mergedPyPath ? { PYTHONPATH: mergedPyPath } : {}),
+    ...(mergedLdLib ? { LD_LIBRARY_PATH: mergedLdLib } : {}),
+    GRAB_ARCHIVE_FILE: ARCHIVE_FILE,
+    GRAB_STATE_DIR: STATE_DIR,
+    ...(nodeBin ? { GRAB_NODE_BIN: nodeBin } : {}),
+    ...(ffmpegBin ? { GRAB_FFMPEG_BIN: ffmpegBin } : {}),
+    ...(ffprobeBin ? { GRAB_FFPROBE_BIN: ffprobeBin } : {}),
     ...(extra || {}),
   };
 }
@@ -366,14 +572,32 @@ function resolveExecutable(name: string, extraPaths: string[] = []): string | nu
     }
   }
 
+  const snapRoot = process.env.SNAP || '';
+  const snapOverlayBin = !IS_WINDOWS && (process.env.SNAP_USER_COMMON || snapRoot)
+    ? path.join(process.env.SNAP_USER_COMMON || SNAP_DATA_DIR || WORKSPACE_ROOT, 'extractors', 'lib', 'bin')
+    : '';
+
   const fixedDirs = IS_WINDOWS
     ? getWinExtraToolDirs()
     : [
+        snapOverlayBin,
+        snapRoot ? path.join(snapRoot, 'usr', 'bin') : '',
+        snapRoot ? path.join(snapRoot, 'bin') : '',
         path.join(os.homedir(), '.local', 'bin'),
+        path.join(os.homedir(), '.deno', 'bin'),
+        path.join(APP_ROOT, '.venv', 'bin'),
+        path.join(PACKAGE_ROOT, '.venv', 'bin'),
+        '/opt/mediagrabber/.venv/bin',
         '/usr/local/bin',
         '/usr/bin',
         '/bin',
-      ];
+        '/snap/bin',
+        '/opt/homebrew/bin',
+        '/home/linuxbrew/.linuxbrew/bin',
+        '/usr/local/sbin',
+        '/usr/sbin',
+        '/sbin',
+      ].filter(Boolean);
 
   const envPathDirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
   for (const dir of [...fixedDirs, ...envPathDirs]) {
@@ -405,6 +629,7 @@ function getGrabCandidatePaths(): string[] {
   if (IS_WINDOWS) {
     return [
       process.env.MEDIAGRABBER_GRAB_BIN || '',
+      IS_PACKAGED_BINARY ? path.join(STATE_DIR, 'grab.ps1') : '',
       path.join(APP_ROOT, 'grab.ps1'),
       path.join(PACKAGE_ROOT, 'grab.ps1'),
       path.join(STATE_DIR, 'grab.ps1'),
@@ -415,11 +640,12 @@ function getGrabCandidatePaths(): string[] {
   }
   return [
     process.env.MEDIAGRABBER_GRAB_BIN || '',
-    '/usr/local/bin/grab',
+    IS_PACKAGED_BINARY ? path.join(STATE_DIR, 'grab') : '',
     path.join(APP_ROOT, 'grab'),
     path.join(PACKAGE_ROOT, 'grab'),
     path.join(STATE_DIR, 'grab'),
     path.join(process.cwd(), 'grab'),
+    '/usr/local/bin/grab',
     '/opt/mediagrabber/grab',
     '/opt/mediagrabber.v1-backup/grab',
   ].filter(Boolean);
@@ -505,12 +731,17 @@ function ensureGrabInitialized(): string | null {
     }
 
     const sysGrab = '/usr/local/bin/grab';
-    if (!fs.existsSync(sysGrab) && fs.existsSync(localGrab)) {
+    if (fs.existsSync(localGrab)) {
       try {
-        fs.copyFileSync(localGrab, sysGrab);
-        fs.chmodSync(sysGrab, 0o755);
+        const localBuf = fs.readFileSync(localGrab);
+        const sysExists = fs.existsSync(sysGrab);
+        const sysBuf = sysExists ? fs.readFileSync(sysGrab) : null;
+        if (!sysExists || !sysBuf || !localBuf.equals(sysBuf)) {
+          fs.writeFileSync(sysGrab, localBuf);
+          fs.chmodSync(sysGrab, 0o755);
+        }
       } catch {
-        // non-root runtime cannot write to /usr/local/bin; localGrab remains usable
+        // non-root runtime cannot write to /usr/local/bin; localGrab remains prioritized
       }
     } else if (fs.existsSync(sysGrab)) {
       try {
@@ -574,8 +805,32 @@ function sanitizeSegment(input: string, fallback = 'Unknown'): string {
 }
 
 const DEFAULT_YT_NAMING_TEMPLATE = '%(title).150s.%(ext)s';
-const DEFAULT_MUSIC_NAMING_TEMPLATE = '{artist}/{album}/{title}.{ext}';
-const DEFAULT_GALLERY_NAMING_TEMPLATE = '%(title).100s-%(id)s.%(ext)s';
+const DEFAULT_MUSIC_NAMING_TEMPLATE = '{artist}/{album}/{title}.{output-ext}';
+const DEFAULT_GALLERY_NAMING_TEMPLATE = '{category}_{filename}.{extension}';
+
+function normalizeMusicNamingTemplate(raw: string): string {
+  return raw.replace(/\{ext\}/g, '{output-ext}');
+}
+
+function normalizeGalleryNamingTemplate(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s || s.includes('%(') || !s.includes('{')) {
+    return DEFAULT_GALLERY_NAMING_TEMPLATE;
+  }
+  return s;
+}
+
+function normalizeAudioBitrate(raw: unknown): string {
+  const s = String(raw || '320k').trim();
+  if (/^\d+$/.test(s)) return `${s}k`;
+  return s || '320k';
+}
+
+function clampExtractorUpdateDays(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 14;
+  return Math.max(10, Math.min(30, Math.round(n)));
+}
 
 function sanitizeRateLimit(raw: unknown): string {
   if (raw === undefined || raw === null) return '';
@@ -736,17 +991,17 @@ async function seedWorkspace() {
       folder_structure: 'default',
       yt_base_path: IS_WINDOWS
         ? path.join(os.homedir(), 'Videos', 'MediaGrabber')
-        : fs.existsSync('/media')
+        : isWritableDirectoryPath('/media/YouTube')
         ? '/media/YouTube'
         : YT_DIR,
       music_base_path: IS_WINDOWS
         ? path.join(os.homedir(), 'Music', 'MediaGrabber')
-        : fs.existsSync('/opt/navidrome/music/navidrome/music')
+        : isWritableDirectoryPath('/opt/navidrome/music/navidrome/music')
         ? '/opt/navidrome/music/navidrome/music'
         : MUSIC_DIR,
       gallery_base_path: IS_WINDOWS
         ? path.join(os.homedir(), 'Pictures', 'MediaGrabber')
-        : fs.existsSync('/media')
+        : isWritableDirectoryPath('/media/Gallery')
         ? '/media/Gallery'
         : GALLERY_DIR,
       cookies_youtube_path: '',
@@ -773,6 +1028,10 @@ async function seedWorkspace() {
       auto_dedup_schedule: 'off',
       auto_dedup_last_run: null,
       auto_dedup_last_summary: null,
+      auto_update_extractors: true,
+      extractor_update_interval_days: 14,
+      extractor_last_update: null,
+      extractor_last_update_summary: null,
       yt_naming_template: DEFAULT_YT_NAMING_TEMPLATE,
       music_naming_template: DEFAULT_MUSIC_NAMING_TEMPLATE,
       gallery_naming_template: DEFAULT_GALLERY_NAMING_TEMPLATE,
@@ -780,7 +1039,76 @@ async function seedWorkspace() {
       update_channel: DEFAULT_UPDATE_CHANNEL,
       ...(importedLegacy || {}),
     };
+    if (defaultSettings.yt_base_path === '/media/YouTube' && !isWritableDirectoryPath('/media/YouTube')) {
+      defaultSettings.yt_base_path = YT_DIR;
+    }
+    if (defaultSettings.gallery_base_path === '/media/Gallery' && !isWritableDirectoryPath('/media/Gallery')) {
+      defaultSettings.gallery_base_path = GALLERY_DIR;
+    }
+    if (
+      defaultSettings.music_base_path === '/opt/navidrome/music/navidrome/music' &&
+      !isWritableDirectoryPath('/opt/navidrome/music/navidrome/music')
+    ) {
+      defaultSettings.music_base_path = MUSIC_DIR;
+    }
+    defaultSettings.music_naming_template = normalizeMusicNamingTemplate(
+      String(defaultSettings.music_naming_template || DEFAULT_MUSIC_NAMING_TEMPLATE)
+    );
+    defaultSettings.gallery_naming_template = normalizeGalleryNamingTemplate(
+      String(defaultSettings.gallery_naming_template || DEFAULT_GALLERY_NAMING_TEMPLATE)
+    );
+    defaultSettings.audio_bitrate = normalizeAudioBitrate(defaultSettings.audio_bitrate);
+    defaultSettings.extractor_update_interval_days = clampExtractorUpdateDays(
+      defaultSettings.extractor_update_interval_days
+    );
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(defaultSettings, null, 2));
+  } else {
+    // Auto-heal empty path fields and legacy spotdl/gallery-dl templates without clobbering user paths
+    try {
+      const existing = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as Record<string, any>;
+      let mutated = false;
+      if (!String(existing.yt_base_path || '').trim()) {
+        existing.yt_base_path = YT_DIR;
+        mutated = true;
+      }
+      if (!String(existing.gallery_base_path || '').trim()) {
+        existing.gallery_base_path = GALLERY_DIR;
+        mutated = true;
+      }
+      if (!String(existing.music_base_path || '').trim()) {
+        existing.music_base_path = MUSIC_DIR;
+        mutated = true;
+      }
+      if (typeof existing.music_naming_template === 'string' && existing.music_naming_template.includes('{ext}')) {
+        existing.music_naming_template = normalizeMusicNamingTemplate(existing.music_naming_template);
+        mutated = true;
+      }
+      if (
+        typeof existing.gallery_naming_template === 'string' &&
+        (existing.gallery_naming_template.includes('%(') || !existing.gallery_naming_template.includes('{'))
+      ) {
+        existing.gallery_naming_template = normalizeGalleryNamingTemplate(existing.gallery_naming_template);
+        mutated = true;
+      }
+      if (typeof existing.audio_bitrate === 'string' && /^\d+$/.test(existing.audio_bitrate.trim())) {
+        existing.audio_bitrate = normalizeAudioBitrate(existing.audio_bitrate);
+        mutated = true;
+      }
+      if (typeof existing.auto_update_extractors !== 'boolean') {
+        existing.auto_update_extractors = true;
+        mutated = true;
+      }
+      const clampedDays = clampExtractorUpdateDays(existing.extractor_update_interval_days);
+      if (existing.extractor_update_interval_days !== clampedDays) {
+        existing.extractor_update_interval_days = clampedDays;
+        mutated = true;
+      }
+      if (mutated) {
+        fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2));
+      }
+    } catch {
+      // ignore malformed settings.json
+    }
   }
 
   if (!fs.existsSync(USERS_FILE)) {
@@ -999,6 +1327,471 @@ function readJson<T>(file: string, fallback: T): T {
 function writeJson(file: string, data: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2));
+}
+
+function writePrivateJson(file: string, data: unknown) {
+  writeJson(file, data);
+  if (!IS_WINDOWS) {
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // ignore chmod errors on unsupported filesystems
+    }
+  }
+}
+
+interface StoredSessionRecord {
+  id: string;
+  token_hash: string;
+  user_id: string;
+  username: string;
+  role: 'admin' | 'user';
+  ip: string;
+  user_agent: string;
+  device_label: string;
+  remember_me: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+}
+
+type LoginHistoryEvent =
+  | 'login_success'
+  | 'login_failed'
+  | 'logout'
+  | 'register'
+  | 'password_reset'
+  | 'account_switch';
+
+interface StoredLoginHistoryEntry {
+  id: string;
+  timestamp: string;
+  event: LoginHistoryEvent;
+  user_id: string | null;
+  username: string;
+  role: string | null;
+  ip: string;
+  user_agent: string;
+  device_label: string;
+  detail?: string;
+}
+
+interface StoredPasswordReset {
+  id: string;
+  user_id: string;
+  username: string;
+  code_hash: string;
+  expires_at: string;
+  created_at: string;
+  attempts: number;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function getClientIp(req?: express.Request): string {
+  if (!req) return 'localhost';
+  const fwd = String(req.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  const raw = fwd || req.ip || req.socket?.remoteAddress || 'unknown';
+  return raw.replace(/^::ffff:/, '');
+}
+
+function describeUserAgent(uaRaw: string): string {
+  const ua = uaRaw || '';
+  if (!ua) return 'Unknown client';
+  if (/curl\//i.test(ua)) return 'curl / CLI';
+  if (/node-fetch|undici|node/i.test(ua)) return 'API Client';
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  let osLabel = '';
+  if (/iPad/i.test(ua)) osLabel = 'iPad';
+  else if (/iPhone/i.test(ua)) osLabel = 'iPhone';
+  else if (/Android/i.test(ua)) osLabel = 'Android';
+  else if (/Windows/i.test(ua)) osLabel = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) osLabel = 'macOS';
+  else if (/Linux/i.test(ua)) osLabel = 'Linux';
+
+  return osLabel ? `${browser} on ${osLabel}` : browser;
+}
+
+function readSessions(): StoredSessionRecord[] {
+  const raw = readJson<StoredSessionRecord[]>(SESSIONS_FILE, []);
+  if (!Array.isArray(raw)) return [];
+  const now = Date.now();
+  return raw.filter(
+    (s) =>
+      s &&
+      typeof s.id === 'string' &&
+      typeof s.token_hash === 'string' &&
+      typeof s.user_id === 'string' &&
+      new Date(s.expires_at).getTime() > now
+  );
+}
+
+function writeSessions(sessions: StoredSessionRecord[]) {
+  const pruned = sessions.slice(0, 100);
+  writePrivateJson(SESSIONS_FILE, pruned);
+}
+
+function revokeUserSessions(userId: string, exceptSessionId?: string | null) {
+  const sessions = readSessions();
+  const filtered = sessions.filter(
+    (s) => s.user_id !== userId || (exceptSessionId && s.id === exceptSessionId)
+  );
+  if (filtered.length !== sessions.length) {
+    writeSessions(filtered);
+  }
+}
+
+function readLoginHistory(): StoredLoginHistoryEntry[] {
+  const raw = readJson<StoredLoginHistoryEntry[]>(LOGIN_HISTORY_FILE, []);
+  return Array.isArray(raw) ? raw : [];
+}
+
+function appendLoginHistory(
+  entry: Omit<StoredLoginHistoryEntry, 'id' | 'timestamp'>
+): StoredLoginHistoryEntry {
+  const record: StoredLoginHistoryEntry = {
+    id: `lh-${crypto.randomUUID().slice(0, 12)}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+  };
+  const existing = readLoginHistory();
+  writePrivateJson(LOGIN_HISTORY_FILE, [record, ...existing].slice(0, 300));
+  return record;
+}
+
+function readPasswordResets(): StoredPasswordReset[] {
+  const raw = readJson<StoredPasswordReset[]>(PASSWORD_RESETS_FILE, []);
+  if (!Array.isArray(raw)) return [];
+  const now = Date.now();
+  return raw.filter(
+    (r) =>
+      r &&
+      typeof r.id === 'string' &&
+      typeof r.user_id === 'string' &&
+      typeof r.code_hash === 'string' &&
+      new Date(r.expires_at).getTime() > now
+  );
+}
+
+function writePasswordResets(resets: StoredPasswordReset[]) {
+  writePrivateJson(PASSWORD_RESETS_FILE, resets.slice(0, 50));
+}
+
+async function sendSmtpEmail(opts: {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const host = opts.host.trim();
+  const port = Number(opts.port) || 587;
+  if (!host || !opts.to) {
+    return { ok: false, error: 'Missing SMTP host or recipient.' };
+  }
+  const fromEmailMatch = opts.from.match(/<([^>]+)>/);
+  const envelopeFrom = (fromEmailMatch ? fromEmailMatch[1] : opts.from).trim() || opts.user || 'noreply@mediagrabber.local';
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const implicitTls = port === 465;
+    let sock: net.Socket | tls.TLSSocket = implicitTls
+      ? tls.connect({ host, port, servername: host, rejectUnauthorized: true })
+      : net.createConnection({ host, port });
+
+    const timer = setTimeout(() => {
+      try {
+        sock.destroy();
+      } catch {}
+      finish({ ok: false, error: 'SMTP connection timed out.' });
+    }, 8000);
+
+    const readResponse = (currentSock: net.Socket | tls.TLSSocket): Promise<{ code: number; text: string }> =>
+      new Promise((resResp, rejResp) => {
+        let buf = '';
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          const lines = buf.split(/\r?\n/).filter((l) => l.length > 0);
+          if (lines.length === 0) return;
+          const last = lines[lines.length - 1];
+          if (/^\d{3}\s/.test(last)) {
+            cleanup();
+            resResp({ code: Number(last.slice(0, 3)), text: buf.trim() });
+          }
+        };
+        const onErr = (err: Error) => {
+          cleanup();
+          rejResp(err);
+        };
+        const onClose = () => {
+          cleanup();
+          rejResp(new Error('SMTP connection closed unexpectedly.'));
+        };
+        const cleanup = () => {
+          currentSock.off('data', onData);
+          currentSock.off('error', onErr);
+          currentSock.off('close', onClose);
+        };
+        currentSock.on('data', onData);
+        currentSock.on('error', onErr);
+        currentSock.on('close', onClose);
+      });
+
+    const sendCmd = async (
+      currentSock: net.Socket | tls.TLSSocket,
+      cmd: string,
+      expectCodes: number[]
+    ) => {
+      const respPromise = readResponse(currentSock);
+      currentSock.write(`${cmd}\r\n`);
+      const resp = await respPromise;
+      if (!expectCodes.includes(resp.code)) {
+        throw new Error(`SMTP ${resp.code}: ${resp.text}`);
+      }
+      return resp;
+    };
+
+    (async () => {
+      try {
+        const greet = await readResponse(sock);
+        if (greet.code !== 220) throw new Error(`SMTP greeting ${greet.code}`);
+        const ehlo = await sendCmd(sock, `EHLO mediagrabber.local`, [250]);
+        if (!implicitTls && /STARTTLS/i.test(ehlo.text)) {
+          await sendCmd(sock, 'STARTTLS', [220]);
+          sock = await new Promise<tls.TLSSocket>((resTls, rejTls) => {
+            const upgraded = tls.connect(
+              { socket: sock as net.Socket, servername: host, rejectUnauthorized: true },
+              () => resTls(upgraded)
+            );
+            upgraded.once('error', rejTls);
+          });
+          await sendCmd(sock, `EHLO mediagrabber.local`, [250]);
+        }
+        if (opts.user && opts.pass) {
+          await sendCmd(sock, 'AUTH LOGIN', [334]);
+          await sendCmd(sock, Buffer.from(opts.user, 'utf8').toString('base64'), [334]);
+          await sendCmd(sock, Buffer.from(opts.pass, 'utf8').toString('base64'), [235]);
+        }
+        await sendCmd(sock, `MAIL FROM:<${envelopeFrom}>`, [250]);
+        await sendCmd(sock, `RCPT TO:<${opts.to}>`, [250, 251]);
+        await sendCmd(sock, 'DATA', [354]);
+        const safeSubject = opts.subject.replace(/[\r\n]+/g, ' ');
+        const safeBody = opts.text.replace(/\r?\n\./g, '\r\n..');
+        const msg = [
+          `From: ${opts.from || envelopeFrom}`,
+          `To: ${opts.to}`,
+          `Subject: ${safeSubject}`,
+          `MIME-Version: 1.0`,
+          `Content-Type: text/plain; charset=UTF-8`,
+          ``,
+          safeBody,
+          `.`,
+        ].join('\r\n');
+        await sendCmd(sock, msg, [250]);
+        try {
+          await sendCmd(sock, 'QUIT', [221]);
+        } catch {}
+        clearTimeout(timer);
+        try {
+          sock.end();
+        } catch {}
+        finish({ ok: true });
+      } catch (err: any) {
+        clearTimeout(timer);
+        try {
+          sock.destroy();
+        } catch {}
+        finish({ ok: false, error: err?.message || 'SMTP delivery failed' });
+      }
+    })();
+
+    sock.once('error', (err) => {
+      clearTimeout(timer);
+      finish({ ok: false, error: err?.message || 'SMTP socket error' });
+    });
+  });
+}
+
+async function promptCliHidden(question: string): Promise<string> {
+  if (!process.stdin.isTTY) return '';
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const stdin = process.stdin;
+    const onData = (char: Buffer) => {
+      const str = char.toString('utf8');
+      if (str === '\n' || str === '\r' || str === '\u0004') {
+        stdin.off('data', onData);
+      } else {
+        readline.clearLine(process.stdout, 0);
+        readline.cursorTo(process.stdout, 0);
+        process.stdout.write(`${question}${'*'.repeat(rl.line.length)}`);
+      }
+    };
+    stdin.on('data', onData);
+    rl.question(question, (answer) => {
+      stdin.off('data', onData);
+      rl.close();
+      process.stdout.write('\n');
+      resolve(answer);
+    });
+  });
+}
+
+async function runCliAuthCommandIfRequested(): Promise<boolean> {
+  const args = process.argv.slice(2);
+  const hasListUsers = args.includes('--list-users');
+  const resetIdx = args.findIndex((a) => a === '--reset-password' || a.startsWith('--reset-password='));
+  if (!hasListUsers && resetIdx === -1) return false;
+
+  ensureDirs();
+  const users = readJson<any[]>(USERS_FILE, []);
+
+  if (hasListUsers) {
+    if (users.length === 0) {
+      console.log(`No accounts found in ${USERS_FILE}.`);
+      return true;
+    }
+    console.log(`MediaGrabber accounts (${USERS_FILE}):`);
+    for (const u of users) {
+      console.log(
+        `  - ${u.username}  role=${u.role || 'user'}  2fa=${u.totp_enabled ? 'on' : 'off'}  email=${u.email || '-'}`
+      );
+    }
+    return true;
+  }
+
+  const clear2fa = args.includes('--clear-2fa');
+  const resetArg = args[resetIdx];
+  let targetUsername = '';
+  let providedPassword = '';
+
+  if (resetArg.startsWith('--reset-password=')) {
+    targetUsername = resetArg.slice('--reset-password='.length).trim();
+    const nextVal = args[resetIdx + 1];
+    if (nextVal && !nextVal.startsWith('-')) {
+      providedPassword = nextVal;
+    }
+  } else {
+    const nextVal = args[resetIdx + 1];
+    if (nextVal && !nextVal.startsWith('-')) {
+      targetUsername = nextVal.trim();
+      const nextPass = args[resetIdx + 2];
+      if (nextPass && !nextPass.startsWith('-')) {
+        providedPassword = nextPass;
+      }
+    }
+  }
+
+  if (!targetUsername) {
+    if (users.length === 1) {
+      targetUsername = users[0].username;
+    } else {
+      console.error('Usage: mediagrabber --reset-password <username> [new_password] [--clear-2fa]');
+      if (users.length > 0) {
+        console.error(`Available users: ${users.map((u) => u.username).join(', ')}`);
+      }
+      process.exit(1);
+    }
+  }
+
+  const idx = users.findIndex((u) => String(u.username || '').toLowerCase() === targetUsername.toLowerCase());
+  if (idx === -1) {
+    console.error(`User "${targetUsername}" not found in ${USERS_FILE}.`);
+    if (users.length > 0) {
+      console.error(`Available users: ${users.map((u) => u.username).join(', ')}`);
+    }
+    process.exit(1);
+  }
+
+  let newPassword = providedPassword;
+  if (!newPassword) {
+    if (process.stdin.isTTY) {
+      const p1 = await promptCliHidden(`New password for "${users[idx].username}" (min 8 chars): `);
+      const p2 = await promptCliHidden('Confirm new password: ');
+      if (p1 !== p2) {
+        console.error('Passwords do not match.');
+        process.exit(1);
+      }
+      newPassword = p1;
+    } else {
+      newPassword = crypto.randomBytes(9).toString('base64url');
+      console.log(`Generated temporary password for "${users[idx].username}": ${newPassword}`);
+    }
+  }
+
+  if (newPassword.length < 8) {
+    console.error('Password must be at least 8 characters.');
+    process.exit(1);
+  }
+
+  users[idx].password_hash = hashPassword(newPassword);
+  if (clear2fa) {
+    users[idx].totp_enabled = false;
+    users[idx].totp_secret = '';
+  }
+  writeJson(USERS_FILE, users);
+  revokeUserSessions(users[idx].id);
+  const resets = readPasswordResets().filter((r) => r.user_id !== users[idx].id);
+  writePasswordResets(resets);
+  if (fs.existsSync(RECOVERY_CODE_FILE)) {
+    try {
+      fs.unlinkSync(RECOVERY_CODE_FILE);
+    } catch {}
+  }
+  appendLoginHistory({
+    event: 'password_reset',
+    user_id: users[idx].id,
+    username: users[idx].username,
+    role: users[idx].role || 'user',
+    ip: 'localhost',
+    user_agent: 'CLI',
+    device_label: 'SSH / Local CLI',
+    detail: clear2fa
+      ? 'Password reset and 2FA cleared via CLI --reset-password'
+      : 'Password reset via CLI --reset-password',
+  });
+
+  console.log(
+    `Password updated for "${users[idx].username}" (${users[idx].role})${clear2fa ? ' (2FA disabled)' : ''}. Existing sessions were signed out.`
+  );
+  return true;
 }
 
 interface StoredVapidKeys {
@@ -1220,6 +2013,307 @@ function verifyDownloadToken(resolvedPath: string, expMs: number, sig: string): 
   const b = Buffer.from(sig.toLowerCase(), 'hex');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+interface ParsedLyricsLine {
+  time: number | null;
+  text: string;
+}
+
+function parseLrcLyrics(raw: string): {
+  lyricsType: 'lrc' | 'plain' | 'none';
+  lyricsLines: ParsedLyricsLine[];
+  lyricsRaw: string;
+} {
+  const cleaned = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
+  if (!cleaned) {
+    return { lyricsType: 'none', lyricsLines: [], lyricsRaw: '' };
+  }
+
+  let offsetSec = 0;
+  const offsetMatch = cleaned.match(/\[offset:\s*([+-]?\d+)\s*\]/i);
+  if (offsetMatch) {
+    offsetSec = Number(offsetMatch[1]) / 1000;
+  }
+
+  const timeTagGlobal = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const syncedLines: ParsedLyricsLine[] = [];
+  const plainLines: ParsedLyricsLine[] = [];
+
+  for (const rawLine of cleaned.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // Skip LRC metadata header tags like [ar:...], [ti:...], [al:...], [by:...], [length:...]
+    if (/^\[(ti|ar|al|au|by|offset|length|re|ve):.*\]$/i.test(trimmed)) {
+      continue;
+    }
+
+    const matches = Array.from(trimmed.matchAll(timeTagGlobal));
+    if (matches.length > 0) {
+      const lyricText = trimmed.replace(timeTagGlobal, '').trim();
+      for (const m of matches) {
+        const mins = parseInt(m[1], 10);
+        const secs = parseInt(m[2], 10);
+        const fracRaw = m[3] || '';
+        const frac = fracRaw
+          ? fracRaw.length === 1
+            ? parseInt(fracRaw, 10) / 10
+            : fracRaw.length === 2
+            ? parseInt(fracRaw, 10) / 100
+            : parseInt(fracRaw, 10) / 1000
+          : 0;
+        const t = Math.max(0, mins * 60 + secs + frac - offsetSec);
+        syncedLines.push({
+          time: Number(t.toFixed(2)),
+          text: lyricText || '♪',
+        });
+      }
+    } else {
+      plainLines.push({ time: null, text: trimmed });
+    }
+  }
+
+  if (syncedLines.length > 0) {
+    syncedLines.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+    return {
+      lyricsType: 'lrc',
+      lyricsLines: syncedLines,
+      lyricsRaw: cleaned,
+    };
+  }
+
+  if (plainLines.length > 0) {
+    return {
+      lyricsType: 'plain',
+      lyricsLines: plainLines,
+      lyricsRaw: cleaned,
+    };
+  }
+
+  return { lyricsType: 'none', lyricsLines: [], lyricsRaw: '' };
+}
+
+function findSidecarCoverForAudio(safeFile: string): string | null {
+  const stem = safeFile.replace(/\.[^.]+$/, '');
+  const imgExts = ['.jpg', '.jpeg', '.png', '.webp'];
+  for (const ext of imgExts) {
+    if (fs.existsSync(stem + ext)) return stem + ext;
+  }
+  const dir = path.dirname(safeFile);
+  if (!fs.existsSync(dir)) return null;
+  const preferredNames = new Set([
+    'cover.jpg',
+    'cover.jpeg',
+    'cover.png',
+    'cover.webp',
+    'folder.jpg',
+    'folder.jpeg',
+    'folder.png',
+    'album.jpg',
+    'album.png',
+    'front.jpg',
+    'front.png',
+    'artwork.jpg',
+    'artwork.png',
+  ]);
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isFile() && preferredNames.has(ent.name.toLowerCase())) {
+        return path.join(dir, ent.name);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function parseNumericPairIndex(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const m = str.match(/^(\d+)/);
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function buildSignedUrlsForFile(safeFile: string, expMs: number) {
+  const sig = signDownloadToken(safeFile, expMs);
+  const baseUrl = `/api/files/download?path=${encodeURIComponent(safeFile)}&exp=${expMs}&sig=${sig}`;
+  return {
+    downloadUrl: baseUrl,
+    inlineUrl: `${baseUrl}&inline=1`,
+    artworkUrl: `/api/media/artwork?path=${encodeURIComponent(safeFile)}&exp=${expMs}&sig=${sig}`,
+  };
+}
+
+interface ProbedMediaDetails {
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  trackNumber: number | null;
+  discNumber: number | null;
+  year: string;
+  genre: string;
+  description: string;
+  sourceUrl: string;
+  duration: number | null;
+  bitrate: number | null;
+  codec: string;
+  resolution?: string;
+  hasCover: boolean;
+  hasLyrics: boolean;
+  lyricsType: 'lrc' | 'plain' | 'none';
+  lyricsLines: ParsedLyricsLine[];
+  lyricsRaw: string;
+}
+
+async function probeMediaDetails(filePath: string): Promise<ProbedMediaDetails> {
+  const ext = path.extname(filePath).toLowerCase();
+  const baseName = path.basename(filePath, ext);
+  const stem = filePath.replace(/\.[^.]+$/, '');
+  const infoPath = `${stem}.info.json`;
+  const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+
+  let tagsLower: Record<string, string> = {};
+  let formatDuration: number | null = null;
+  let formatBitrate: number | null = null;
+  let audioCodec = '';
+  let videoCodec = '';
+  let videoResolution = '';
+  let hasEmbeddedPic = false;
+
+  const ffprobeBin = resolveExecutable('ffprobe') || 'ffprobe';
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobeBin,
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      { timeout: 4500 }
+    );
+    const parsed = JSON.parse(stdout || '{}');
+    const rawTags = parsed?.format?.tags || {};
+    for (const [k, v] of Object.entries(rawTags)) {
+      if (v !== undefined && v !== null) {
+        tagsLower[k.toLowerCase()] = String(v);
+      }
+    }
+    const dNum = Number(parsed?.format?.duration);
+    if (Number.isFinite(dNum) && dNum > 0) formatDuration = dNum;
+    const brNum = Number(parsed?.format?.bit_rate);
+    if (Number.isFinite(brNum) && brNum > 0) formatBitrate = Math.round(brNum / 1000);
+
+    const streams: any[] = Array.isArray(parsed?.streams) ? parsed.streams : [];
+    for (const st of streams) {
+      if (st?.codec_type === 'audio' && !audioCodec) {
+        audioCodec = String(st.codec_name || '').toUpperCase();
+        if (!formatBitrate && st.bit_rate) {
+          const sbr = Number(st.bit_rate);
+          if (Number.isFinite(sbr) && sbr > 0) formatBitrate = Math.round(sbr / 1000);
+        }
+      }
+      if (st?.codec_type === 'video') {
+        if (st?.disposition?.attached_pic === 1 || AUDIO_EXTS.has(ext)) {
+          hasEmbeddedPic = true;
+        } else if (!videoCodec) {
+          videoCodec = String(st.codec_name || '').toUpperCase();
+          if (st.width && st.height) {
+            videoResolution = `${st.width}x${st.height}`;
+          }
+        }
+      }
+      if (st?.tags && typeof st.tags === 'object') {
+        for (const [k, v] of Object.entries(st.tags)) {
+          const kl = k.toLowerCase();
+          if (v !== undefined && v !== null && !tagsLower[kl]) {
+            tagsLower[kl] = String(v);
+          }
+        }
+      }
+    }
+  } catch {
+    // ffprobe optional if unavailable
+  }
+
+  const pickTag = (...keys: string[]): string => {
+    for (const k of keys) {
+      const v = tagsLower[k.toLowerCase()];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+
+  let rawLyrics = '';
+  for (const lyricExt of ['.lrc', '.LRC', '.txt']) {
+    const candidate = `${stem}${lyricExt}`;
+    if (fs.existsSync(candidate)) {
+      try {
+        const text = fs.readFileSync(candidate, 'utf-8');
+        if (text.trim()) {
+          rawLyrics = text;
+          break;
+        }
+      } catch {
+        // ignore read errors
+      }
+    }
+  }
+  if (!rawLyrics) {
+    rawLyrics = pickTag('lyrics', 'unsyncedlyrics', 'syncedlyrics', 'lyrics-eng', 'lyrics-und');
+  }
+  const parsedLyrics = parseLrcLyrics(rawLyrics);
+
+  const infoDuration = Number(info?.duration);
+  const rawDate =
+    pickTag('date', 'year', 'originaldate', 'tdrc', 'tyer') ||
+    String(info?.release_date || info?.upload_date || '');
+  let formattedYear = rawDate.trim();
+  if (/^\d{8}$/.test(formattedYear)) {
+    formattedYear = `${formattedYear.slice(0, 4)}-${formattedYear.slice(4, 6)}-${formattedYear.slice(6, 8)}`;
+  }
+
+  const title = pickTag('title') || String(info?.track || info?.title || '').trim() || baseName;
+  const artist =
+    pickTag('artist', 'album_artist', 'albumartist') ||
+    String(info?.artist || info?.uploader || info?.channel || '').trim();
+  const album = pickTag('album') || String(info?.album || '').trim();
+  const albumArtist =
+    pickTag('album_artist', 'albumartist') ||
+    String(info?.album_artist || info?.artist || info?.uploader || '').trim();
+  const genre = pickTag('genre') || String(info?.genre || (Array.isArray(info?.categories) ? info.categories[0] : '') || '').trim();
+  const description =
+    String(info?.description || '').trim() ||
+    pickTag('description', 'comment', 'synopsis', 'purl_desc');
+  const sourceUrl =
+    String(info?.webpage_url || info?.original_url || '').trim() ||
+    pickTag('purl', 'url', 'woas');
+
+  const sidecarCover = findSidecarCoverForAudio(filePath);
+  const hasCover = Boolean(sidecarCover || hasEmbeddedPic || info?.cover_url || info?.thumbnail);
+
+  return {
+    title,
+    artist,
+    album,
+    albumArtist,
+    trackNumber: parseNumericPairIndex(pickTag('track', 'tracknumber', 'trck') || info?.track_number),
+    discNumber: parseNumericPairIndex(pickTag('disc', 'discnumber', 'tpos') || info?.disc_number),
+    year: formattedYear,
+    genre,
+    description,
+    sourceUrl,
+    duration: formatDuration ?? (Number.isFinite(infoDuration) && infoDuration > 0 ? infoDuration : null),
+    bitrate: formatBitrate,
+    codec: audioCodec || videoCodec || ext.slice(1).toUpperCase(),
+    resolution: videoResolution || undefined,
+    hasCover,
+    hasLyrics: parsedLyrics.lyricsType !== 'none',
+    lyricsType: parsedLyrics.lyricsType,
+    lyricsLines: parsedLyrics.lyricsLines,
+    lyricsRaw: parsedLyrics.lyricsRaw,
+  };
 }
 
 interface YoutubeFeedChannel {
@@ -1466,15 +2560,195 @@ async function startServer() {
     limits: { fileSize: 10 * 1024 * 1024 },
   });
 
-  // In-memory state
+  // In-memory state & request-scoped session context
   const queue = new Map<string, JobRecord>();
   const activeProcesses = new Map<string, ChildProcess>();
   const cancelledJobs = new Set<string>();
   const jobLogSubscribers = new Map<string, Set<(event: string, payload: unknown) => void>>();
-  const seededUsers = readJson<any[]>(USERS_FILE, []);
-  let currentUserId: string | null =
-    DEMO_SEED_ENABLED && seededUsers.some((u) => u.id === 'usr-admin-1') ? 'usr-admin-1' : null;
+  const requestAuthStorage = new AsyncLocalStorage<{
+    user: any | null;
+    sessionId: string | null;
+    fromCookie: boolean;
+  }>();
+  const authRateLimits = new Map<string, { count: number; resetAt: number }>();
   let radioDbPath = '/var/lib/navidrome/navidrome.db';
+
+  function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+    const now = Date.now();
+    const cur = authRateLimits.get(key);
+    if (!cur || cur.resetAt <= now) {
+      authRateLimits.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (cur.count >= maxRequests) return false;
+    cur.count++;
+    return true;
+  }
+
+  function isHttpsRequest(req: express.Request): boolean {
+    const proto = String(req.headers['x-forwarded-proto'] || req.headers['x-forwarded-scheme'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const origin = String(req.headers.origin || '').trim().toLowerCase();
+    const referer = String(req.headers.referer || '').trim().toLowerCase();
+    return Boolean(
+      req.secure ||
+        proto === 'https' ||
+        origin.startsWith('https://') ||
+        referer.startsWith('https://')
+    );
+  }
+
+  function appendSetCookie(res: express.Response, cookieValue: string) {
+    const prev = res.getHeader('Set-Cookie');
+    if (!prev) {
+      res.setHeader('Set-Cookie', cookieValue);
+    } else if (Array.isArray(prev)) {
+      res.setHeader('Set-Cookie', [...prev, cookieValue]);
+    } else {
+      res.setHeader('Set-Cookie', [String(prev), cookieValue]);
+    }
+  }
+
+  function formatCookie(
+    req: express.Request,
+    name: string,
+    value: string,
+    maxAgeSeconds?: number
+  ): string {
+    const isHttps = isHttpsRequest(req);
+    const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly'];
+    if (typeof maxAgeSeconds === 'number') {
+      parts.push(`Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+    }
+    if (isHttps) {
+      parts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      parts.push('SameSite=Lax');
+    }
+    return parts.join('; ');
+  }
+
+  function issueUserSession(
+    req: express.Request,
+    res: express.Response,
+    user: any,
+    rememberMe = true
+  ): StoredSessionRecord {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const now = new Date();
+    const ttlMs = rememberMe ? 30 * 86_400_000 : 24 * 3_600_000;
+    const ua = String(req.headers['user-agent'] || '');
+    const record: StoredSessionRecord = {
+      id: `sess-${crypto.randomUUID().slice(0, 12)}`,
+      token_hash: sha256Hex(rawToken),
+      user_id: user.id,
+      username: user.username,
+      role: user.role === 'admin' ? 'admin' : 'user',
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      remember_me: Boolean(rememberMe),
+      created_at: now.toISOString(),
+      last_seen_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + ttlMs).toISOString(),
+    };
+    const sessions = readSessions();
+    writeSessions([record, ...sessions]);
+
+    appendSetCookie(
+      res,
+      formatCookie(req, 'mg_session', rawToken, rememberMe ? 30 * 86_400 : undefined)
+    );
+    appendSetCookie(res, formatCookie(req, 'mg_logged_out', '', 0));
+
+    const store = requestAuthStorage.getStore();
+    if (store) {
+      store.user = user;
+      store.sessionId = record.id;
+    }
+    return record;
+  }
+
+  function clearUserSessionCookie(
+    req: express.Request,
+    res: express.Response,
+    markDemoLoggedOut = false
+  ) {
+    appendSetCookie(res, formatCookie(req, 'mg_session', '', 0));
+    if (markDemoLoggedOut) {
+      appendSetCookie(res, formatCookie(req, 'mg_logged_out', '1', 86_400));
+    }
+    const store = requestAuthStorage.getStore();
+    if (store) {
+      store.user = null;
+      store.sessionId = null;
+    }
+  }
+
+  app.use((req, res, next) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawToken = cookies['mg_session'] || '';
+    let activeUser: any | null = null;
+    let activeSessionId: string | null = null;
+    let fromCookie = false;
+
+    if (rawToken) {
+      const tokenHash = sha256Hex(rawToken);
+      const sessions = readSessions();
+      const matchedIdx = sessions.findIndex((s) => s.token_hash === tokenHash);
+      if (matchedIdx !== -1) {
+        const matched = sessions[matchedIdx];
+        const users = readJson<any[]>(USERS_FILE, []);
+        const foundUser = users.find((u) => u.id === matched.user_id) || null;
+        if (foundUser) {
+          activeUser = foundUser;
+          activeSessionId = matched.id;
+          fromCookie = true;
+          const lastSeenMs = new Date(matched.last_seen_at).getTime();
+          if (!Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs > 5 * 60_000) {
+            matched.last_seen_at = new Date().toISOString();
+            matched.ip = getClientIp(req);
+            writeSessions(sessions);
+          }
+        }
+      }
+    } else if (DEMO_SEED_ENABLED && cookies['mg_logged_out'] !== '1') {
+      const users = readJson<any[]>(USERS_FILE, []);
+      const demoAdmin = users.find((u) => u.id === 'usr-admin-1') || null;
+      if (demoAdmin) {
+        activeUser = demoAdmin;
+      }
+    }
+
+    const method = req.method.toUpperCase();
+    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const hasHeaderToken = Boolean(
+      String(req.headers['x-api-key'] || '').trim() ||
+        /^Bearer\s+/i.test(String(req.headers['authorization'] || '').trim())
+    );
+    const originHeader = String(req.headers.origin || '').trim();
+    if (fromCookie && isMutating && !hasHeaderToken && originHeader) {
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      try {
+        const originHost = new URL(originHeader).host.toLowerCase();
+        if (expectedHost && originHost !== expectedHost) {
+          return res.status(403).json({ error: 'Cross-origin request rejected.' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+    }
+
+    requestAuthStorage.run(
+      { user: activeUser, sessionId: activeSessionId, fromCookie },
+      () => next()
+    );
+  });
 
   function broadcastJobEvent(jobId: string, event: string, payload: unknown) {
     const subs = jobLogSubscribers.get(jobId);
@@ -1639,9 +2913,11 @@ async function startServer() {
   }
 
   function getActiveUser() {
-    if (!currentUserId) return null;
-    const users = readJson<any[]>(USERS_FILE, []);
-    return users.find((u) => u.id === currentUserId) || null;
+    return requestAuthStorage.getStore()?.user || null;
+  }
+
+  function getActiveSessionId(): string | null {
+    return requestAuthStorage.getStore()?.sessionId || null;
   }
 
   function sanitizeUser(u: any) {
@@ -1773,9 +3049,14 @@ async function startServer() {
       const settings = readJson<any>(SETTINGS_FILE, {});
       const rateLimit = sanitizeRateLimitQuiet(settings.download_rate_limit);
       const ytTemplate = sanitizeNamingTemplateQuiet(settings.yt_naming_template, DEFAULT_YT_NAMING_TEMPLATE, true);
-      const musicTemplate = sanitizeNamingTemplateQuiet(settings.music_naming_template, DEFAULT_MUSIC_NAMING_TEMPLATE, true);
-      const galleryTemplate = sanitizeNamingTemplateQuiet(settings.gallery_naming_template, DEFAULT_GALLERY_NAMING_TEMPLATE, false);
+      const musicTemplate = normalizeMusicNamingTemplate(
+        sanitizeNamingTemplateQuiet(settings.music_naming_template, DEFAULT_MUSIC_NAMING_TEMPLATE, true)
+      );
+      const galleryTemplate = normalizeGalleryNamingTemplate(
+        sanitizeNamingTemplateQuiet(settings.gallery_naming_template, DEFAULT_GALLERY_NAMING_TEMPLATE, true)
+      );
       const folderStructure = settings.folder_structure === 'flat' ? 'flat' : 'default';
+      const audioBitrate = normalizeAudioBitrate(settings.audio_bitrate);
 
       const meta = await resolveRemoteMetadata(job.url, job.engine);
       job.title = meta.title;
@@ -1789,9 +3070,45 @@ async function startServer() {
         return;
       }
 
-      const ytDir = isSafeLibraryBasePath(settings.yt_base_path) || YT_DIR;
-      const musicDir = isSafeLibraryBasePath(settings.music_base_path) || MUSIC_DIR;
-      const galleryDir = isSafeLibraryBasePath(settings.gallery_base_path) || GALLERY_DIR;
+      const ytDirInfo = resolveJobBaseDirDetailed('YOUTUBE', settings);
+      const musicDirInfo = resolveJobBaseDirDetailed('SPOTIFY', settings);
+      const galleryDirInfo = resolveJobBaseDirDetailed('GALLERY', settings);
+      const activeDirInfo =
+        job.engine === 'SPOTIFY' || job.engine === 'YT MUSIC' || (job.engine === 'YOUTUBE' && job.mode === 'audio')
+          ? musicDirInfo
+          : job.engine === 'GALLERY'
+          ? galleryDirInfo
+          : ytDirInfo;
+
+      if (!activeDirInfo.writable) {
+        job.status = 'failed';
+        job.progress = 0;
+        const errMsg = activeDirInfo.error || `Configured output directory "${activeDirInfo.dir}" is not writable.`;
+        appendJobLog(job, `[mediagrabber] ❌ ${errMsg}`);
+        appendJobLog(job, '[mediagrabber] Fix directory permissions on the host or update Base Paths in Settings.');
+        notifyJobStatus(job);
+        return;
+      }
+
+      const ytDir = ytDirInfo.dir;
+      const musicDir = musicDirInfo.dir;
+      const galleryDir = galleryDirInfo.dir;
+      appendJobLog(job, `[mediagrabber] Output library → ${activeDirInfo.dir}`);
+
+      const preflightFfmpeg = resolveExecutable('ffmpeg');
+      if (!preflightFfmpeg && job.engine !== 'GALLERY') {
+        appendJobLog(
+          job,
+          '[mediagrabber] ⚠️ FFmpeg not found in PATH or system directories. Install ffmpeg (sudo apt install -y ffmpeg) before running YouTube/Spotify downloads.'
+        );
+      }
+
+      const ytCookies =
+        String(settings.cookies_youtube_path || '').trim() ||
+        (fs.existsSync(MANAGED_YT_COOKIES_FILE) ? MANAGED_YT_COOKIES_FILE : '');
+      const galleryCookies =
+        String(settings.cookies_gallery_path || '').trim() ||
+        (fs.existsSync(MANAGED_GALLERY_COOKIES_FILE) ? MANAGED_GALLERY_COOKIES_FILE : '');
 
       const grabCmd = resolveGrabCommand();
       const ytdlpBin = resolveExecutable('yt-dlp');
@@ -1811,8 +3128,14 @@ async function startServer() {
         }
         job.output_dir = tempJobDir;
 
+        const containerVal = String(settings.container || 'mp4').toLowerCase();
         let extraYt = String(settings.ytdlp_extra || '').trim();
-        if (job.mode !== 'audio' && !extraYt.includes('-S vcodec:') && !extraYt.includes('--format-sort')) {
+        if (
+          job.mode !== 'audio' &&
+          containerVal !== 'webm' &&
+          !extraYt.includes('-S vcodec:') &&
+          !extraYt.includes('--format-sort')
+        ) {
           extraYt = `${extraYt} -S vcodec:h264,res,br`.trim();
         }
 
@@ -1822,12 +3145,12 @@ async function startServer() {
           GRAB_YT_DIR: ytDir,
           GRAB_MUSIC_DIR: musicDir,
           GRAB_GALLERY_DIR: galleryDir,
-          GRAB_COOKIES_YOUTUBE: String(settings.cookies_youtube_path || ''),
-          GRAB_COOKIES_GALLERY: String(settings.cookies_gallery_path || ''),
+          GRAB_COOKIES_YOUTUBE: ytCookies,
+          GRAB_COOKIES_GALLERY: galleryCookies,
           GRAB_VIDEO_RES: String(settings.video_res || '1080'),
           GRAB_AUDIO_FORMAT: String(settings.audio_format || 'mp3'),
-          GRAB_AUDIO_BITRATE: String(settings.audio_bitrate || '320k'),
-          GRAB_CONTAINER: String(settings.container || 'mp4'),
+          GRAB_AUDIO_BITRATE: audioBitrate,
+          GRAB_CONTAINER: containerVal,
           GRAB_GENERATE_LRC: settings.generate_lrc ? 'true' : 'false',
           GRAB_AUDIO_ONLY: job.mode === 'audio' ? 'true' : 'false',
           GRAB_EMBED_SUBS: job.options?.embed_subtitles ? 'true' : 'false',
@@ -1837,6 +3160,8 @@ async function startServer() {
           GRAB_YT_TEMPLATE: ytTemplate,
           GRAB_MUSIC_TEMPLATE: musicTemplate,
           GRAB_GALLERY_TEMPLATE: galleryTemplate,
+          GRAB_AUTO_UPDATE_TOOLS: settings.auto_update_extractors === false ? 'false' : 'true',
+          GRAB_UPDATE_INTERVAL_DAYS: String(clampExtractorUpdateDays(settings.extractor_update_interval_days)),
           ...(rateLimit ? { GRAB_RATE_LIMIT: rateLimit } : {}),
           ...(extraYt ? { GRAB_EXTRA_YT: extraYt } : {}),
           ...(settings.spotdl_extra ? { GRAB_EXTRA_SPOTIFY: String(settings.spotdl_extra) } : {}),
@@ -1850,279 +3175,412 @@ async function startServer() {
         let galleryDownloadStarted = false;
 
         const exitCode = await runCommandStreaming(jobId, grabCmd.bin, launchArgs, env, (line) => {
-        if (line.includes('Engine → SPOTIFY')) {
-          detectedEngine = 'SPOTIFY';
-          job.engine = 'SPOTIFY';
-        } else if (line.includes('Engine → YT MUSIC')) {
-          detectedEngine = 'YT MUSIC';
-          job.engine = 'YT MUSIC';
-        } else if (line.includes('Engine → GALLERY')) {
-          detectedEngine = 'GALLERY';
-          job.engine = 'GALLERY';
-        } else if (line.includes('Engine → YOUTUBE')) {
-          detectedEngine = 'YOUTUBE';
-          job.engine = 'YOUTUBE';
+          if (line.includes('Engine → SPOTIFY')) {
+            detectedEngine = 'SPOTIFY';
+            job.engine = 'SPOTIFY';
+          } else if (line.includes('Engine → YT MUSIC')) {
+            detectedEngine = 'YT MUSIC';
+            job.engine = 'YT MUSIC';
+          } else if (line.includes('Engine → GALLERY')) {
+            detectedEngine = 'GALLERY';
+            job.engine = 'GALLERY';
+          } else if (line.includes('Engine → YOUTUBE')) {
+            detectedEngine = 'YOUTUBE';
+            job.engine = 'YOUTUBE';
+          }
+
+          if (line.includes('[download]') && line.includes('%')) {
+            const m = line.match(/(\d{1,3}(?:\.\d+)?)%/);
+            if (m) {
+              const val = parseFloat(m[1]);
+              if (!Number.isNaN(val) && val >= lastProgress) {
+                lastProgress = Math.min(99, val);
+                job.progress = lastProgress;
+              }
+            }
+          }
+          if (line.includes('PROGRESS:')) {
+            const m = line.match(/PROGRESS:\s*(\d+)\/(\d+)\s*(?:\((\d+)%\))?/);
+            if (m) {
+              const downloaded = parseInt(m[1], 10);
+              const total = parseInt(m[2], 10);
+              const pct = m[3] ? parseInt(m[3], 10) : total > 0 ? Math.round((downloaded / total) * 100) : 0;
+              if (pct >= lastProgress) {
+                lastProgress = Math.min(99, pct);
+                job.progress = lastProgress;
+              }
+            }
+          }
+          if (detectedEngine === 'GALLERY' && line.includes('Downloading') && !galleryDownloadStarted) {
+            galleryDownloadStarted = true;
+            lastProgress = Math.max(lastProgress, 50);
+            job.progress = lastProgress;
+          }
+          if (line.includes('FINAL_FILE:')) {
+            job.file = line.split('FINAL_FILE:', 2)[1].trim();
+          }
+          if (line.includes('FINAL_THUMB:')) {
+            const rawThumb = line.split('FINAL_THUMB:', 2)[1].trim();
+            job.thumbnail = toClientThumbUrl(rawThumb) || job.thumbnail;
+          }
+          if (line.includes('EXTRACTOR_AUTO_UPDATED:')) {
+            const detail = line.split('EXTRACTOR_AUTO_UPDATED:', 2)[1].trim();
+            const m = detail.match(/^(\S+)\s*(?:\((.+)\))?/);
+            const updatedIso = m?.[1] || new Date().toISOString();
+            const summaryText = m?.[2] || 'Auto-updated yt-dlp, spotdl & gallery-dl';
+            const latestSettings = readJson<any>(SETTINGS_FILE, {});
+            writeJson(SETTINGS_FILE, {
+              ...latestSettings,
+              extractor_last_update: updatedIso,
+              extractor_last_update_summary: summaryText,
+            });
+          }
+          appendJobLog(job, line);
+        });
+
+        if (cancelledJobs.has(jobId)) {
+          job.status = 'cancelled';
+          appendJobLog(job, '[mediagrabber] Job cancelled by user.');
+          notifyJobStatus(job);
+          return;
         }
 
-        if (line.includes('[download]') && line.includes('%')) {
-          const m = line.match(/(\d{1,3}(?:\.\d+)?)%/);
-          if (m) {
-            const val = parseFloat(m[1]);
-            if (!Number.isNaN(val) && val >= lastProgress) {
-              lastProgress = Math.min(99, val);
-              job.progress = lastProgress;
+        const extSet = detectedEngine === 'GALLERY' ? GALLERY_MEDIA_EXTS : MEDIA_EXTS;
+        const resolvedDestRoot =
+          detectedEngine === 'SPOTIFY' || detectedEngine === 'YT MUSIC' || (detectedEngine === 'YOUTUBE' && job.mode === 'audio')
+            ? musicDir
+            : detectedEngine === 'GALLERY'
+            ? galleryDir
+            : ytDir;
+
+        if (exitCode === 0 && !job.file && fs.existsSync(tempJobDir)) {
+          const found = walkFiles(tempJobDir)
+            .filter((f) => extSet.has(path.extname(f).toLowerCase()) && !isUnmergedFragmentFile(f))
+            .sort((a, b) => fs.statSync(b).ctimeMs - fs.statSync(a).ctimeMs);
+          if (found.length > 0) {
+            const srcFile = found[0];
+            const safeUploader = sanitizeSegment(meta.uploader, 'Unknown Uploader');
+            const year = String(new Date().getFullYear());
+            const destDir =
+              folderStructure === 'flat'
+                ? resolvedDestRoot
+                : detectedEngine === 'GALLERY'
+                ? path.join(resolvedDestRoot, 'Unsorted')
+                : path.join(resolvedDestRoot, safeUploader, year);
+            const destFile = path.join(destDir, path.basename(srcFile));
+            try {
+              moveFileSafe(srcFile, destFile);
+              job.file = destFile;
+              appendJobLog(job, `[mediagrabber] Moved finished output to ${destFile}`);
+            } catch (moveErr: any) {
+              appendJobLog(job, `[mediagrabber] ❌ Failed moving ${srcFile} to ${destFile}: ${moveErr?.message || moveErr}`);
             }
           }
         }
-        if (line.includes('PROGRESS:')) {
-          const m = line.match(/PROGRESS:\s*(\d+)\/(\d+)\s*(?:\((\d+)%\))?/);
-          if (m) {
-            const downloaded = parseInt(m[1], 10);
-            const total = parseInt(m[2], 10);
-            const pct = m[3] ? parseInt(m[3], 10) : total > 0 ? Math.round((downloaded / total) * 100) : 0;
-            if (pct >= lastProgress) {
-              lastProgress = Math.min(99, pct);
-              job.progress = lastProgress;
-            }
+
+        if (job.file) {
+          const infoFile = job.file.replace(/\.[^.]+$/, '.info.json');
+          if (fs.existsSync(infoFile)) {
+            const info = readJson<any>(infoFile, {});
+            if (info.title) job.title = info.title;
+            if (info.uploader || info.artist) job.uploader = info.uploader || info.artist;
+          } else {
+            job.title = path.basename(job.file, path.extname(job.file));
           }
         }
-        if (detectedEngine === 'GALLERY' && line.includes('Downloading') && !galleryDownloadStarted) {
-          galleryDownloadStarted = true;
-          lastProgress = Math.max(lastProgress, 50);
-          job.progress = lastProgress;
-        }
-        if (line.includes('FINAL_FILE:')) {
-          job.file = line.split('FINAL_FILE:', 2)[1].trim();
-        }
-        if (line.includes('FINAL_THUMB:')) {
-          const rawThumb = line.split('FINAL_THUMB:', 2)[1].trim();
-          job.thumbnail = toClientThumbUrl(rawThumb) || job.thumbnail;
-        }
-        appendJobLog(job, line);
-      });
 
-      if (cancelledJobs.has(jobId)) {
-        job.status = 'cancelled';
-        appendJobLog(job, '[mediagrabber] Job cancelled by user.');
-        notifyJobStatus(job);
+        const localThumb = scanForLocalThumbnail(job.file, tempJobDir);
+        if (localThumb) {
+          job.thumbnail = toClientThumbUrl(localThumb) || job.thumbnail;
+        }
+
+        const fileReachedLibrary = Boolean(job.file && !isTempGrabPath(job.file));
+        const spotdlConversionFailed =
+          detectedEngine === 'SPOTIFY' &&
+          !fileReachedLibrary &&
+          job.log.some((l) => /(?:FFmpegError|AudioProviderError|LookupError):/i.test(l));
+        const skippedByArchive =
+          !spotdlConversionFailed &&
+          job.log.some((l) =>
+            /has already been recorded in the archive|already exists|Skipping .+ \(file already exists\)/i.test(l)
+          );
+        const succeeded =
+          !spotdlConversionFailed &&
+          ((exitCode === 0 && (fileReachedLibrary || skippedByArchive)) ||
+            (job.options?.playlist_mode === 'playlist' && fileReachedLibrary));
+
+        if (succeeded) {
+          job.status = 'done';
+          job.progress = 100;
+          if (detectedEngine === 'SPOTIFY') {
+            appendArchiveEntry('spotify', job.url);
+          } else if (detectedEngine === 'GALLERY') {
+            if (job.url.includes('instagram.com')) appendArchiveEntry('instagram', job.url);
+            else if (job.url.includes('tiktok.com')) appendArchiveEntry('tiktok', job.url);
+          }
+          if (job.file) {
+            void triggerMediaRefresh(path.dirname(job.file), settings);
+          }
+          const history = readJson<any[]>(HISTORY_FILE, []);
+          history.unshift({
+            id: `hist-${Date.now()}-${jobId.slice(0, 4)}`,
+            url: job.url,
+            title: job.title || path.basename(job.file || job.url),
+            thumbnail: job.thumbnail,
+            timestamp: new Date().toISOString(),
+            source: engineToHistorySource(job.engine, job.url),
+            file: job.file,
+          });
+          writeJson(HISTORY_FILE, history.slice(0, 200));
+          appendJobLog(
+            job,
+            job.file
+              ? '[mediagrabber] Completed successfully.'
+              : '[mediagrabber] Already in download archive (click Retry to force re-download).'
+          );
+          notifyJobStatus(job);
+          void sendPushNotification({
+            title: 'Download Complete',
+            body: `${job.title || job.url} finished (${job.engine}).`,
+            tag: `job-${job.job_id}`,
+            url: '/',
+          });
+          void sendWebhookNotification({
+            status: 'done',
+            title: job.title || job.url,
+            url: job.url,
+            engine: job.engine,
+            file: job.file,
+          });
+        } else {
+          job.status = 'failed';
+          job.progress = 0;
+          appendJobLog(
+            job,
+            spotdlConversionFailed
+              ? '[mediagrabber] Spotify download failed during FFmpeg audio conversion (FFmpegError). Ensure FFmpeg is installed cleanly and click Retry.'
+              : exitCode === 0
+              ? '[mediagrabber] Extractor exited without producing any media file in the configured library folder. Check execution log above.'
+              : `[mediagrabber] Download failed (exit code ${exitCode}).`
+          );
+          notifyJobStatus(job);
+          void sendPushNotification({
+            title: 'Download Failed',
+            body: `${job.title || job.url} failed (${job.engine}).`,
+            tag: `job-${job.job_id}`,
+            url: '/',
+          });
+          void sendWebhookNotification({
+            status: 'failed',
+            title: job.title || job.url,
+            url: job.url,
+            engine: job.engine,
+          });
+        }
         return;
       }
 
-      if (!job.file && fs.existsSync(tempJobDir)) {
-        const found = walkFiles(tempJobDir)
-          .filter((f) => MEDIA_EXTS.has(path.extname(f).toLowerCase()))
-          .sort((a, b) => fs.statSync(b).ctimeMs - fs.statSync(a).ctimeMs);
-        if (found.length > 0) {
-          job.file = found[0];
-        }
-      }
+      // Fallback: direct yt-dlp / spotdl / gallery-dl execution if `grab` wrapper is absent
+      const directTool =
+        job.engine === 'SPOTIFY' ? spotdlBin : job.engine === 'GALLERY' ? gallerydlBin || ytdlpBin : ytdlpBin;
 
-      if (job.file) {
-        const infoFile = job.file.replace(/\.[^.]+$/, '.info.json');
-        if (fs.existsSync(infoFile)) {
-          const info = readJson<any>(infoFile, {});
-          if (info.title) job.title = info.title;
-          if (info.uploader || info.artist) job.uploader = info.uploader || info.artist;
+      if (directTool) {
+        const directEngineForDir =
+          job.engine === 'YOUTUBE' && job.mode === 'audio' ? 'YT MUSIC' : job.engine;
+        const targetDirInfo = resolveJobBaseDirDetailed(directEngineForDir, settings);
+        if (!targetDirInfo.writable) {
+          job.status = 'failed';
+          job.progress = 0;
+          appendJobLog(job, `[mediagrabber] ❌ ${targetDirInfo.error || 'Output folder not writable.'}`);
+          notifyJobStatus(job);
+          return;
+        }
+        const targetRoot = targetDirInfo.dir;
+        const safeUploader = sanitizeSegment(meta.uploader, 'Unknown');
+        const year = String(new Date().getFullYear());
+        const outDir = folderStructure === 'flat' ? targetRoot : path.join(targetRoot, safeUploader, year);
+        fs.mkdirSync(outDir, { recursive: true });
+        job.output_dir = outDir;
+
+        const ffmpegBin = resolveExecutable('ffmpeg');
+        const ffprobeBin = resolveExecutable('ffprobe');
+        const ffmpegLoc = ffmpegBin
+          ? ffprobeBin && path.dirname(ffprobeBin) === path.dirname(ffmpegBin)
+            ? path.dirname(ffmpegBin)
+            : ffmpegBin
+          : '';
+
+        const args: string[] = [];
+        const toolName = path.basename(directTool);
+        if (toolName.includes('yt-dlp')) {
+          const isAudio = job.mode === 'audio' || job.engine === 'YT MUSIC';
+          args.push('--newline', '--no-mtime', '--write-info-json', '--write-thumbnail', '--embed-metadata', '--download-archive', ARCHIVE_FILE);
+          if (ffmpegLoc) {
+            args.push('--ffmpeg-location', ffmpegLoc);
+          }
+          if (rateLimit) {
+            args.push('--limit-rate', rateLimit);
+          }
+          const denoBin = resolveExecutable('deno');
+          const nodeBin = resolveNodeRuntimeBin();
+          if (denoBin) {
+            args.push('--js-runtimes', `deno:${denoBin}`, '--remote-components', 'ejs:github');
+          } else if (nodeBin) {
+            args.push('--js-runtimes', `node:${nodeBin}`, '--remote-components', 'ejs:github');
+          }
+          if (job.options?.playlist_mode === 'playlist') {
+            args.push('--yes-playlist', '--ignore-errors');
+          } else {
+            args.push('--no-playlist');
+          }
+          if (job.options?.embed_subtitles && !isAudio) {
+            args.push('--write-subs', '--write-auto-subs', '--embed-subs', '--sub-langs', 'en.*,en');
+          }
+          if (job.options?.sponsorblock) {
+            args.push('--sponsorblock-remove', 'sponsor');
+          }
+          if (ytCookies && fs.existsSync(ytCookies)) {
+            args.push('--cookies', ytCookies);
+          }
+          if (isAudio) {
+            args.push('-x', '--audio-format', String(settings.audio_format || 'mp3'), '--audio-quality', '0');
+          } else {
+            const resNum = String(settings.video_res || '1080');
+            const container = String(settings.container || 'mp4');
+            args.push('-f', `bv*[height<=${resNum}]+ba/b[height<=${resNum}]/bv*+ba/b`, '--merge-output-format', container);
+          }
+          const ytRel = ytTemplate.replace(/^[/\\]+/, '');
+          const hasSubdirs = /[/\\]/.test(ytRel);
+          const directOutBase = hasSubdirs ? targetRoot : outDir;
+          args.push('-o', path.join(directOutBase, ytRel), job.url);
+        } else if (toolName.includes('spotdl')) {
+          const fmt = String(settings.audio_format || 'mp3');
+          let relMusicTmpl = musicTemplate;
+          if (folderStructure === 'flat' && relMusicTmpl.includes('/')) {
+            relMusicTmpl =
+              relMusicTmpl === DEFAULT_MUSIC_NAMING_TEMPLATE
+                ? '{artist} - {title}.{output-ext}'
+                : path.posix.basename(relMusicTmpl);
+          }
+          args.push('download', job.url, '--output', path.join(targetRoot, relMusicTmpl), '--format', fmt, '--simple-tui', '--max-retries', '5');
+          if (ffmpegBin) args.push('--ffmpeg', ffmpegBin);
+          if (fmt !== 'flac') args.push('--bitrate', audioBitrate);
+          if (settings.generate_lrc) args.push('--generate-lrc');
         } else {
+          const galDir = folderStructure === 'flat' ? targetRoot : path.join(targetRoot, 'Unsorted');
+          fs.mkdirSync(galDir, { recursive: true });
+          const galLeaf = galleryTemplate.includes('/') ? path.posix.basename(galleryTemplate) : galleryTemplate;
+          args.push('-D', galDir, '--filename', galLeaf);
+          if (rateLimit) args.push('--limit-rate', rateLimit);
+          if (galleryCookies && fs.existsSync(galleryCookies)) args.push('--cookies', galleryCookies);
+          args.push(job.url);
+        }
+
+        appendJobLog(job, `[mediagrabber] Launching direct ${toolName} (dest: ${targetRoot})...`);
+        const beforeSet = new Set(walkFiles(targetRoot));
+        const exitCode = await runCommandStreaming(jobId, directTool, args, buildToolEnv(), (line) => {
+          const m = line.match(/(\d{1,3}(?:\.\d+)?)%/);
+          if (m && line.includes('[download]')) {
+            job.progress = Math.min(99, parseFloat(m[1]));
+          }
+          appendJobLog(job, line);
+        });
+
+        if (cancelledJobs.has(jobId)) {
+          job.status = 'cancelled';
+          appendJobLog(job, '[mediagrabber] Job cancelled by user.');
+          notifyJobStatus(job);
+          return;
+        }
+
+        const extSet = job.engine === 'GALLERY' ? GALLERY_MEDIA_EXTS : MEDIA_EXTS;
+        const afterFiles = walkFiles(targetRoot).filter(
+          (f) => !beforeSet.has(f) && extSet.has(path.extname(f).toLowerCase()) && !isUnmergedFragmentFile(f)
+        );
+        if (exitCode === 0 && afterFiles.length > 0) {
+          job.file = afterFiles[0];
           job.title = path.basename(job.file, path.extname(job.file));
         }
-      }
 
-      const localThumb = scanForLocalThumbnail(job.file, tempJobDir);
-      if (localThumb) {
-        job.thumbnail = toClientThumbUrl(localThumb) || job.thumbnail;
-      }
+        const localThumb = scanForLocalThumbnail(job.file, outDir);
+        if (localThumb) job.thumbnail = toClientThumbUrl(localThumb) || job.thumbnail;
 
-      if (job.file || exitCode === 0) {
-        job.status = 'done';
-        job.progress = 100;
-        if (detectedEngine === 'SPOTIFY') {
-          appendArchiveEntry('spotify', job.url);
-        } else if (detectedEngine === 'GALLERY') {
-          if (job.url.includes('instagram.com')) appendArchiveEntry('instagram', job.url);
-          else if (job.url.includes('tiktok.com')) appendArchiveEntry('tiktok', job.url);
-        }
-        if (job.file) {
-          void triggerMediaRefresh(path.dirname(job.file), settings);
-        }
-        const history = readJson<any[]>(HISTORY_FILE, []);
-        history.unshift({
-          id: `hist-${Date.now()}-${jobId.slice(0, 4)}`,
-          url: job.url,
-          title: job.title || path.basename(job.file || job.url),
-          thumbnail: job.thumbnail,
-          timestamp: new Date().toISOString(),
-          source: engineToHistorySource(job.engine, job.url),
-          file: job.file,
-        });
-        writeJson(HISTORY_FILE, history.slice(0, 200));
-        appendJobLog(job, '[mediagrabber] Completed successfully.');
-        notifyJobStatus(job);
-        void sendPushNotification({
-          title: 'Download Complete',
-          body: `${job.title || job.url} finished (${job.engine}).`,
-          tag: `job-${job.job_id}`,
-          url: '/',
-        });
-        void sendWebhookNotification({
-          status: 'done',
-          title: job.title || job.url,
-          url: job.url,
-          engine: job.engine,
-          file: job.file,
-        });
-      } else {
-        job.status = 'failed';
-        job.progress = 0;
-        appendJobLog(job, `[mediagrabber] Download failed (exit code ${exitCode}).`);
-        notifyJobStatus(job);
-        void sendPushNotification({
-          title: 'Download Failed',
-          body: `${job.title || job.url} failed (${job.engine}).`,
-          tag: `job-${job.job_id}`,
-          url: '/',
-        });
-        void sendWebhookNotification({
-          status: 'failed',
-          title: job.title || job.url,
-          url: job.url,
-          engine: job.engine,
-        });
-      }
-      return;
-    }
+        const spotdlConversionFailed =
+          job.engine === 'SPOTIFY' &&
+          !job.file &&
+          job.log.some((l) => /(?:FFmpegError|AudioProviderError|LookupError):/i.test(l));
+        const skippedByArchive =
+          !spotdlConversionFailed &&
+          job.log.some((l) =>
+            /has already been recorded in the archive|already exists|Skipping .+ \(file already exists\)/i.test(l)
+          );
+        const succeeded =
+          !spotdlConversionFailed &&
+          exitCode === 0 &&
+          (Boolean(job.file) || skippedByArchive);
 
-    // Fallback: direct yt-dlp / spotdl / gallery-dl execution if `grab` wrapper is absent
-    const directTool =
-      job.engine === 'SPOTIFY' ? spotdlBin : job.engine === 'GALLERY' ? gallerydlBin || ytdlpBin : ytdlpBin;
-
-    if (directTool) {
-      const targetRoot = resolveJobBaseDir(job.engine, settings);
-      const safeUploader = sanitizeSegment(meta.uploader, 'Unknown');
-      const year = String(new Date().getFullYear());
-      const outDir = folderStructure === 'flat' ? targetRoot : path.join(targetRoot, safeUploader, year);
-      fs.mkdirSync(outDir, { recursive: true });
-      job.output_dir = outDir;
-
-      const args: string[] = [];
-      const toolName = path.basename(directTool);
-      if (toolName.includes('yt-dlp')) {
-        const isAudio = job.mode === 'audio' || job.engine === 'YT MUSIC';
-        args.push('--newline', '--write-info-json', '--write-thumbnail', '--download-archive', ARCHIVE_FILE);
-        if (rateLimit) {
-          args.push('--limit-rate', rateLimit);
-        }
-        if (job.options?.playlist_mode === 'playlist') {
-          args.push('--yes-playlist');
+        if (succeeded) {
+          job.status = 'done';
+          job.progress = 100;
+          if (job.file) void triggerMediaRefresh(path.dirname(job.file), settings);
+          const history = readJson<any[]>(HISTORY_FILE, []);
+          history.unshift({
+            id: `hist-${Date.now()}-${jobId.slice(0, 4)}`,
+            url: job.url,
+            title: job.title || job.url,
+            thumbnail: job.thumbnail,
+            timestamp: new Date().toISOString(),
+            source: engineToHistorySource(job.engine, job.url),
+            file: job.file,
+          });
+          writeJson(HISTORY_FILE, history.slice(0, 200));
+          appendJobLog(
+            job,
+            job.file
+              ? '[mediagrabber] Completed successfully.'
+              : '[mediagrabber] Already in download archive (click Retry to force re-download).'
+          );
+          notifyJobStatus(job);
+          void sendPushNotification({
+            title: 'Download Complete',
+            body: `${job.title || job.url} finished (${job.engine}).`,
+            tag: `job-${job.job_id}`,
+            url: '/',
+          });
+          void sendWebhookNotification({
+            status: 'done',
+            title: job.title || job.url,
+            url: job.url,
+            engine: job.engine,
+            file: job.file,
+          });
         } else {
-          args.push('--no-playlist');
+          job.status = 'failed';
+          job.progress = 0;
+          appendJobLog(
+            job,
+            spotdlConversionFailed
+              ? '[mediagrabber] Spotify download failed during FFmpeg audio conversion (FFmpegError). Ensure FFmpeg is installed cleanly and click Retry.'
+              : exitCode === 0
+              ? `[mediagrabber] ${toolName} exited without producing any media file.`
+              : `[mediagrabber] ${toolName} failed (exit code ${exitCode}).`
+          );
+          notifyJobStatus(job);
+          void sendPushNotification({
+            title: 'Download Failed',
+            body: `${job.title || job.url} failed (${job.engine}).`,
+            tag: `job-${job.job_id}`,
+            url: '/',
+          });
+          void sendWebhookNotification({
+            status: 'failed',
+            title: job.title || job.url,
+            url: job.url,
+            engine: job.engine,
+          });
         }
-        if (job.options?.embed_subtitles && !isAudio) {
-          args.push('--write-subs', '--write-auto-subs', '--embed-subs', '--sub-langs', 'en.*,en');
-        }
-        if (job.options?.sponsorblock) {
-          args.push('--sponsorblock-remove', 'sponsor');
-        }
-        if (settings.cookies_youtube_path && fs.existsSync(String(settings.cookies_youtube_path))) {
-          args.push('--cookies', String(settings.cookies_youtube_path));
-        }
-        if (isAudio) {
-          args.push('-x', '--audio-format', String(settings.audio_format || 'mp3'), '--audio-quality', String(settings.audio_bitrate || '320k'));
-        } else {
-          const resNum = String(settings.video_res || '1080');
-          const container = String(settings.container || 'mp4');
-          args.push('-f', `bestvideo[height<=${resNum}]+bestaudio/best[height<=${resNum}]/best`, '--merge-output-format', container);
-        }
-        const ytRel = ytTemplate.replace(/^[/\\]+/, '');
-        const hasSubdirs = /[/\\]/.test(ytRel);
-        const directOutBase = hasSubdirs ? targetRoot : outDir;
-        args.push('-o', path.join(directOutBase, ytRel), job.url);
-      } else if (toolName.includes('spotdl')) {
-        args.push(job.url, '--output', path.join(targetRoot, musicTemplate));
-      } else {
-        args.push('-D', outDir, '--filename', galleryTemplate);
-        if (rateLimit) args.push('--limit-rate', rateLimit);
-        args.push(job.url);
-      }
-
-      appendJobLog(job, `[mediagrabber] Launching direct ${toolName}...`);
-      const beforeSet = new Set(walkFiles(targetRoot));
-      const exitCode = await runCommandStreaming(jobId, directTool, args, buildToolEnv(), (line) => {
-        const m = line.match(/(\d{1,3}(?:\.\d+)?)%/);
-        if (m && line.includes('[download]')) {
-          job.progress = Math.min(99, parseFloat(m[1]));
-        }
-        appendJobLog(job, line);
-      });
-
-      if (cancelledJobs.has(jobId)) {
-        job.status = 'cancelled';
-        appendJobLog(job, '[mediagrabber] Job cancelled by user.');
-        notifyJobStatus(job);
         return;
       }
-
-      const afterFiles = walkFiles(targetRoot).filter(
-        (f) => !beforeSet.has(f) && MEDIA_EXTS.has(path.extname(f).toLowerCase())
-      );
-      if (afterFiles.length > 0) {
-        job.file = afterFiles[0];
-        job.title = path.basename(job.file, path.extname(job.file));
-      }
-
-      const localThumb = scanForLocalThumbnail(job.file, outDir);
-      if (localThumb) job.thumbnail = toClientThumbUrl(localThumb) || job.thumbnail;
-
-      if (job.file || exitCode === 0) {
-        job.status = 'done';
-        job.progress = 100;
-        if (job.file) void triggerMediaRefresh(path.dirname(job.file), settings);
-        const history = readJson<any[]>(HISTORY_FILE, []);
-        history.unshift({
-          id: `hist-${Date.now()}-${jobId.slice(0, 4)}`,
-          url: job.url,
-          title: job.title || job.url,
-          thumbnail: job.thumbnail,
-          timestamp: new Date().toISOString(),
-          source: engineToHistorySource(job.engine, job.url),
-          file: job.file,
-        });
-        writeJson(HISTORY_FILE, history.slice(0, 200));
-        appendJobLog(job, '[mediagrabber] Completed successfully.');
-        notifyJobStatus(job);
-        void sendPushNotification({
-          title: 'Download Complete',
-          body: `${job.title || job.url} finished (${job.engine}).`,
-          tag: `job-${job.job_id}`,
-          url: '/',
-        });
-        void sendWebhookNotification({
-          status: 'done',
-          title: job.title || job.url,
-          url: job.url,
-          engine: job.engine,
-          file: job.file,
-        });
-      } else {
-        job.status = 'failed';
-        job.progress = 0;
-        appendJobLog(job, `[mediagrabber] ${toolName} failed (exit code ${exitCode}).`);
-        notifyJobStatus(job);
-        void sendPushNotification({
-          title: 'Download Failed',
-          body: `${job.title || job.url} failed (${job.engine}).`,
-          tag: `job-${job.job_id}`,
-          url: '/',
-        });
-        void sendWebhookNotification({
-          status: 'failed',
-          title: job.title || job.url,
-          url: job.url,
-          engine: job.engine,
-        });
-      }
-      return;
-    }
 
       job.status = 'failed';
       job.progress = 0;
@@ -2215,51 +3673,423 @@ async function startServer() {
   app.get('/api/me', (_req, res) => {
     const user = getActiveUser();
     if (!user) return res.status(401).json({ error: 'Not signed in' });
+    res.setHeader('Cache-Control', 'no-store');
     res.json(sanitizeUser(user));
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const { username, password, totp_code } = req.body || {};
-    const cleanUser = String(username || '').trim().toLowerCase();
+    const { username, password, totp_code, remember_me } = req.body || {};
+    const cleanUser = String(username || '').trim();
+    const lowerUser = cleanUser.toLowerCase();
+    const clientIp = getClientIp(req);
+    const ua = String(req.headers['user-agent'] || '');
+    const deviceLabel = describeUserAgent(ua);
+
+    if (!checkRateLimit(`login:${clientIp}`, 30, 10 * 60_000)) {
+      return res.status(429).json({ error: 'Too many sign-in attempts. Wait a few minutes and try again.' });
+    }
+
     const users = readJson<any[]>(USERS_FILE, []);
-    const user = users.find((u) => u.username.toLowerCase() === cleanUser);
+    const user = users.find((u) => String(u.username || '').toLowerCase() === lowerUser);
     if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
+      appendLoginHistory({
+        event: 'login_failed',
+        user_id: user?.id || null,
+        username: cleanUser || '(unknown)',
+        role: user?.role || null,
+        ip: clientIp,
+        user_agent: ua,
+        device_label: deviceLabel,
+        detail: 'Invalid username or password',
+      });
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
+
     if (user.totp_enabled) {
       const code = String(totp_code || '').trim();
       if (!/^\d{6}$/.test(code)) {
+        if (totp_code !== undefined && String(totp_code).trim() !== '') {
+          appendLoginHistory({
+            event: 'login_failed',
+            user_id: user.id,
+            username: user.username,
+            role: user.role || 'user',
+            ip: clientIp,
+            user_agent: ua,
+            device_label: deviceLabel,
+            detail: 'Invalid 2FA verification code',
+          });
+        }
         return res.status(403).json({
           error: 'Enter your 6-digit 2FA verification code.',
           requires_2fa: true,
         });
       }
     }
-    currentUserId = user.id;
-    res.json({ success: true, user: sanitizeUser(user) });
+
+    const rememberMe = remember_me !== false;
+    const session = issueUserSession(req, res, user, rememberMe);
+    appendLoginHistory({
+      event: 'login_success',
+      user_id: user.id,
+      username: user.username,
+      role: user.role || 'user',
+      ip: clientIp,
+      user_agent: ua,
+      device_label: deviceLabel,
+      detail: rememberMe ? 'Signed in (remembered 30d)' : 'Signed in (session)',
+    });
+    res.json({ success: true, user: sanitizeUser(user), session_id: session.id });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
-    currentUserId = null;
+  app.post('/api/auth/logout', (req, res) => {
+    const active = getActiveUser();
+    const sessionId = getActiveSessionId();
+    if (sessionId) {
+      const sessions = readSessions();
+      writeSessions(sessions.filter((s) => s.id !== sessionId));
+    }
+    if (active) {
+      const ua = String(req.headers['user-agent'] || '');
+      appendLoginHistory({
+        event: 'logout',
+        user_id: active.id,
+        username: active.username,
+        role: active.role || 'user',
+        ip: getClientIp(req),
+        user_agent: ua,
+        device_label: describeUserAgent(ua),
+        detail: 'Signed out',
+      });
+    }
+    clearUserSessionCookie(req, res, DEMO_SEED_ENABLED);
     res.json({ success: true });
   });
 
-  app.post('/api/me/update', upload.single('avatar'), (req, res) => {
-    if (!currentUserId) return res.status(401).json({ error: 'Not signed in' });
+  app.get('/api/auth/sessions', (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Sign in required.' });
+    const currentSid = getActiveSessionId();
+    const showAll = req.query.scope === 'all' && active.role === 'admin';
+    const sessions = readSessions()
+      .filter((s) => showAll || s.user_id === active.id)
+      .map(({ token_hash: _th, user_agent: _ua, ...rest }) => ({
+        ...rest,
+        is_current: rest.id === currentSid,
+      }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ sessions });
+  });
+
+  app.delete('/api/auth/sessions/:id', (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Sign in required.' });
+    const targetId = String(req.params.id || '').trim();
+    const sessions = readSessions();
+    const target = sessions.find((s) => s.id === targetId);
+    if (!target) return res.status(404).json({ error: 'Session not found.' });
+    if (target.user_id !== active.id && active.role !== 'admin') {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    writeSessions(sessions.filter((s) => s.id !== targetId));
+    if (targetId === getActiveSessionId()) {
+      clearUserSessionCookie(req, res, DEMO_SEED_ENABLED);
+    }
+    res.json({ ok: true, revoked_current: targetId === getActiveSessionId() });
+  });
+
+  app.get('/api/auth/login-history', (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Sign in required.' });
+    const isAdmin = active.role === 'admin';
+    const limit = Math.max(10, Math.min(200, Number(req.query.limit || 100) || 100));
+    const filterUser = String(req.query.username || '').trim().toLowerCase();
+
+    let entries = readLoginHistory();
+    if (!isAdmin) {
+      const activeLower = String(active.username || '').toLowerCase();
+      entries = entries.filter(
+        (e) => e.user_id === active.id || String(e.username || '').toLowerCase() === activeLower
+      );
+    } else if (filterUser) {
+      entries = entries.filter((e) => String(e.username || '').toLowerCase().includes(filterUser));
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ entries: entries.slice(0, limit), can_clear: isAdmin });
+  });
+
+  app.post('/api/auth/login-history/clear', (_req, res) => {
+    const active = getActiveUser();
+    if (!active || active.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
+    writePrivateJson(LOGIN_HISTORY_FILE, []);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const clientIp = getClientIp(req);
+    if (!checkRateLimit(`forgot:${clientIp}`, 6, 10 * 60_000)) {
+      return res.status(429).json({
+        error: 'Too many recovery requests. Wait a few minutes or use CLI recovery via SSH.',
+      });
+    }
+
+    const identifier = String(req.body?.username || '').trim();
+    if (!identifier) {
+      return res.status(400).json({ error: 'Enter your username or email address.' });
+    }
+
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const smtpHost = String(settings?.smtp_host || '').trim();
+    const smtpPort = Number(settings?.smtp_port || 587) || 587;
+    const smtpUser = String(settings?.smtp_user || '').trim();
+    const smtpPass = String(settings?.smtp_pass || '');
+    const smtpFrom = String(settings?.smtp_from || 'MediaGrabber <noreply@mediagrabber.local>').trim();
+    const smtpConfigured = Boolean(smtpHost && smtpPort);
+
     const users = readJson<any[]>(USERS_FILE, []);
-    const idx = users.findIndex((u) => u.id === currentUserId);
+    const lowerId = identifier.toLowerCase();
+    const user = users.find(
+      (u) =>
+        String(u.username || '').toLowerCase() === lowerId ||
+        (u.email && !String(u.email).endsWith('@mediagrabber.local') && String(u.email).toLowerCase() === lowerId)
+    );
+
+    if (user) {
+      const rawCode = `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const normalizedCode = rawCode.replace(/[^A-Z0-9]/g, '');
+      const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+
+      const resets = readPasswordResets().filter((r) => r.user_id !== user.id);
+      resets.push({
+        id: `rst-${crypto.randomUUID().slice(0, 8)}`,
+        user_id: user.id,
+        username: user.username,
+        code_hash: sha256Hex(normalizedCode),
+        expires_at: expiresAt,
+        created_at: new Date().toISOString(),
+        attempts: 0,
+      });
+      writePasswordResets(resets);
+
+      console.log(
+        `[mediagrabber] PASSWORD RESET CODE for "${user.username}" (${user.role}): ${rawCode} (expires ${expiresAt})`
+      );
+      try {
+        fs.mkdirSync(STATE_DIR, { recursive: true });
+        fs.writeFileSync(
+          RECOVERY_CODE_FILE,
+          [
+            `MediaGrabber Password Recovery Code`,
+            `Username: ${user.username} (${user.role})`,
+            `Recovery Code: ${rawCode}`,
+            `Expires At: ${expiresAt}`,
+            `CLI Alternative: node dist-server/server.cjs --reset-password ${user.username}`,
+            ``,
+          ].join('\n')
+        );
+        if (!IS_WINDOWS) {
+          fs.chmodSync(RECOVERY_CODE_FILE, 0o600);
+        }
+      } catch {
+        // ignore file permission issues
+      }
+
+      const targetEmail = String(user.email || '').trim();
+      if (smtpConfigured && targetEmail && !targetEmail.endsWith('@mediagrabber.local')) {
+        const sent = await sendSmtpEmail({
+          host: smtpHost,
+          port: smtpPort,
+          user: smtpUser,
+          pass: smtpPass,
+          from: smtpFrom,
+          to: targetEmail,
+          subject: 'MediaGrabber Password Reset Code',
+          text: `Your MediaGrabber recovery code for "${user.username}" is:\n\n${rawCode}\n\nThis code expires in 15 minutes.`,
+        });
+        if (!sent.ok) {
+          console.warn(`[mediagrabber] SMTP recovery email fallback to server logs: ${sent.error}`);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      smtp_configured: smtpConfigured,
+      recovery_file_hint: RECOVERY_CODE_FILE,
+      message: smtpConfigured
+        ? 'If that account exists, a 15-minute recovery code was dispatched via email and logged to the server.'
+        : 'If that account exists, a 15-minute recovery code was written to the server logs (journalctl -u mediagrabber) and RECOVERY_CODE.txt.',
+    });
+  });
+
+  app.post('/api/auth/reset-password', (req, res) => {
+    const clientIp = getClientIp(req);
+    if (!checkRateLimit(`reset:${clientIp}`, 15, 10 * 60_000)) {
+      return res.status(429).json({ error: 'Too many reset attempts. Please wait and try again.' });
+    }
+
+    const identifier = String(req.body?.username || '').trim();
+    const rawCode = String(req.body?.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const newPassword = String(req.body?.new_password || '');
+    const confirmPassword = String(req.body?.confirm_password ?? newPassword);
+    const clear2fa = req.body?.clear_2fa === true;
+
+    if (!identifier || !rawCode) {
+      return res.status(400).json({ error: 'Username and recovery code are required.' });
+    }
+    if (newPassword.length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match.' });
+    }
+
+    const users = readJson<any[]>(USERS_FILE, []);
+    const lowerId = identifier.toLowerCase();
+    const userIdx = users.findIndex(
+      (u) =>
+        String(u.username || '').toLowerCase() === lowerId ||
+        (u.email && !String(u.email).endsWith('@mediagrabber.local') && String(u.email).toLowerCase() === lowerId)
+    );
+    if (userIdx === -1) {
+      return res.status(400).json({ error: 'Invalid or expired recovery code.' });
+    }
+
+    const user = users[userIdx];
+    const resets = readPasswordResets();
+    const resetIdx = resets.findIndex((r) => r.user_id === user.id);
+    if (resetIdx === -1) {
+      return res.status(400).json({ error: 'No active recovery code found. Request a new code first.' });
+    }
+
+    const record = resets[resetIdx];
+    const submittedHash = Buffer.from(sha256Hex(rawCode), 'hex');
+    const expectedHash = Buffer.from(record.code_hash, 'hex');
+    const matches =
+      submittedHash.length === expectedHash.length &&
+      crypto.timingSafeEqual(submittedHash, expectedHash);
+
+    if (!matches) {
+      record.attempts = (record.attempts || 0) + 1;
+      if (record.attempts >= 5) {
+        writePasswordResets(resets.filter((_, i) => i !== resetIdx));
+        return res.status(400).json({ error: 'Too many incorrect codes. Request a new recovery code.' });
+      }
+      writePasswordResets(resets);
+      return res.status(400).json({ error: 'Invalid or expired recovery code.' });
+    }
+
+    users[userIdx].password_hash = hashPassword(newPassword);
+    if (clear2fa) {
+      users[userIdx].totp_enabled = false;
+      users[userIdx].totp_secret = '';
+    }
+    writeJson(USERS_FILE, users);
+    writePasswordResets(resets.filter((r) => r.user_id !== user.id));
+    revokeUserSessions(user.id);
+    if (fs.existsSync(RECOVERY_CODE_FILE)) {
+      try {
+        fs.unlinkSync(RECOVERY_CODE_FILE);
+      } catch {}
+    }
+
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'password_reset',
+      user_id: user.id,
+      username: user.username,
+      role: user.role || 'user',
+      ip: clientIp,
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: clear2fa
+        ? 'Password reset and 2FA cleared via recovery code'
+        : 'Password reset via recovery code',
+    });
+
+    res.json({
+      ok: true,
+      username: user.username,
+      message: `Password updated for "${user.username}". You can sign in now.`,
+    });
+  });
+
+  app.post('/api/me/change-password', (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Not signed in' });
+
+    const currentPassword = String(req.body?.current_password || '');
+    const newPassword = String(req.body?.new_password || '');
+    const confirmPassword = String(req.body?.confirm_password ?? newPassword);
+
+    if (!verifyPassword(currentPassword, active.password_hash)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    if (newPassword.length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({ error: 'New passwords do not match.' });
+    }
+
+    const users = readJson<any[]>(USERS_FILE, []);
+    const idx = users.findIndex((u) => u.id === active.id);
     if (idx === -1) return res.status(404).json({ error: 'User not found' });
 
-    const { display_name, email, theme, new_password } = req.body || {};
+    users[idx].password_hash = hashPassword(newPassword);
+    writeJson(USERS_FILE, users);
+    revokeUserSessions(active.id, getActiveSessionId());
+
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'password_reset',
+      user_id: active.id,
+      username: active.username,
+      role: active.role || 'user',
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: 'Changed own password in Account Settings',
+    });
+
+    res.json({ ok: true, message: 'Password updated cleanly.' });
+  });
+
+  app.post('/api/me/update', upload.single('avatar'), (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Not signed in' });
+    const users = readJson<any[]>(USERS_FILE, []);
+    const idx = users.findIndex((u) => u.id === active.id);
+    if (idx === -1) return res.status(404).json({ error: 'User not found' });
+
+    const { display_name, email, theme, new_password, current_password } = req.body || {};
     if (typeof display_name === 'string' && display_name.trim()) users[idx].display_name = display_name.trim();
     if (typeof email === 'string') users[idx].email = email.trim();
     if (theme === 'dark' || theme === 'light') users[idx].theme = theme;
 
     if (typeof new_password === 'string' && new_password.length > 0) {
+      if (typeof current_password === 'string' && !verifyPassword(current_password, users[idx].password_hash)) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
       if (new_password.length < 8) {
         return res.status(400).json({ error: 'Password must be at least 8 characters.' });
       }
       users[idx].password_hash = hashPassword(new_password);
+      revokeUserSessions(users[idx].id, getActiveSessionId());
+      const ua = String(req.headers['user-agent'] || '');
+      appendLoginHistory({
+        event: 'password_reset',
+        user_id: users[idx].id,
+        username: users[idx].username,
+        role: users[idx].role || 'user',
+        ip: getClientIp(req),
+        user_agent: ua,
+        device_label: describeUserAgent(ua),
+        detail: 'Updated password via Account Settings',
+      });
     }
 
     if (req.file) {
@@ -2271,6 +4101,8 @@ async function startServer() {
     }
 
     writeJson(USERS_FILE, users);
+    const store = requestAuthStorage.getStore();
+    if (store) store.user = users[idx];
     res.json({ success: true, user: sanitizeUser(users[idx]) });
   });
 
@@ -2282,11 +4114,12 @@ async function startServer() {
   });
 
   app.post('/api/theme', (req, res) => {
-    if (!currentUserId) {
+    const active = getActiveUser();
+    if (!active) {
       return res.status(401).json({ error: 'Not signed in' });
     }
     const users = readJson<any[]>(USERS_FILE, []);
-    const idx = users.findIndex((u) => u.id === currentUserId);
+    const idx = users.findIndex((u) => u.id === active.id);
     if (idx !== -1) {
       users[idx].theme_colors = req.body?.colors ?? null;
       if (req.body?.theme === 'light' || req.body?.theme === 'dark') {
@@ -2298,8 +4131,10 @@ async function startServer() {
   });
 
   app.post('/api/me/2fa/setup', (_req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Not signed in' });
     const users = readJson<any[]>(USERS_FILE, []);
-    const idx = users.findIndex((u) => u.id === currentUserId);
+    const idx = users.findIndex((u) => u.id === active.id);
     if (idx === -1) return res.status(404).json({ error: 'User not found' });
     const secret = crypto.randomBytes(10).toString('hex').toUpperCase();
     users[idx].totp_secret = secret;
@@ -2309,27 +4144,29 @@ async function startServer() {
   });
 
   app.post('/api/me/2fa/enable', (req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Not signed in' });
     const code = String(req.body?.code || '').trim();
     if (!/^\d{6}$/.test(code)) {
       return res.status(400).json({ error: 'Enter any 6-digit verification code from your authenticator.' });
     }
     const users = readJson<any[]>(USERS_FILE, []);
-    const idx = users.findIndex((u) => u.id === currentUserId);
-    if (idx !== -1) {
-      users[idx].totp_enabled = true;
-      writeJson(USERS_FILE, users);
-    }
+    const idx = users.findIndex((u) => u.id === active.id);
+    if (idx === -1) return res.status(404).json({ error: 'User not found' });
+    users[idx].totp_enabled = true;
+    writeJson(USERS_FILE, users);
     res.json({ success: true });
   });
 
   app.post('/api/me/2fa/disable', (_req, res) => {
+    const active = getActiveUser();
+    if (!active) return res.status(401).json({ error: 'Not signed in' });
     const users = readJson<any[]>(USERS_FILE, []);
-    const idx = users.findIndex((u) => u.id === currentUserId);
-    if (idx !== -1) {
-      users[idx].totp_enabled = false;
-      users[idx].totp_secret = '';
-      writeJson(USERS_FILE, users);
-    }
+    const idx = users.findIndex((u) => u.id === active.id);
+    if (idx === -1) return res.status(404).json({ error: 'User not found' });
+    users[idx].totp_enabled = false;
+    users[idx].totp_secret = '';
+    writeJson(USERS_FILE, users);
     res.json({ success: true });
   });
 
@@ -2370,7 +4207,78 @@ async function startServer() {
     };
     users.push(newUser);
     writeJson(USERS_FILE, users);
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'register',
+      user_id: newUser.id,
+      username: newUser.username,
+      role: newUser.role,
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: `Created by admin ${active.username}`,
+    });
     res.json({ success: true, user: sanitizeUser(newUser) });
+  });
+
+  app.post('/api/users/reset-password', (req, res) => {
+    const active = getActiveUser();
+    if (!active || active.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
+    const targetId = String(req.body?.id || '').trim();
+    const newPassword = String(req.body?.new_password || '');
+    const confirmPassword = String(req.body?.confirm_password ?? newPassword);
+    const clear2fa = req.body?.clear_2fa === true;
+
+    if (!targetId) {
+      return res.status(400).json({ error: 'Target user ID is required.' });
+    }
+    if (newPassword.length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match.' });
+    }
+
+    const users = readJson<any[]>(USERS_FILE, []);
+    const idx = users.findIndex((u) => u.id === targetId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    users[idx].password_hash = hashPassword(newPassword);
+    if (clear2fa) {
+      users[idx].totp_enabled = false;
+      users[idx].totp_secret = '';
+    }
+    writeJson(USERS_FILE, users);
+    revokeUserSessions(
+      users[idx].id,
+      users[idx].id === active.id ? getActiveSessionId() : null
+    );
+    writePasswordResets(readPasswordResets().filter((r) => r.user_id !== users[idx].id));
+
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'password_reset',
+      user_id: users[idx].id,
+      username: users[idx].username,
+      role: users[idx].role || 'user',
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail:
+        users[idx].id === active.id
+          ? `Password reset by self (${active.username})`
+          : `Password reset by admin ${active.username}${clear2fa ? ' (2FA cleared)' : ''}`,
+    });
+
+    res.json({
+      ok: true,
+      user: sanitizeUser(users[idx]),
+      message: `Password updated for "${users[idx].username}".`,
+    });
   });
 
   app.post('/api/users/remove', (req, res) => {
@@ -2379,26 +4287,52 @@ async function startServer() {
       return res.status(403).json({ error: 'Administrator privileges required.' });
     }
     const { id } = req.body || {};
-    if (id === currentUserId) {
+    if (id === active.id) {
       return res.status(400).json({ error: 'Cannot remove the currently active user.' });
     }
     const users = readJson<any[]>(USERS_FILE, []);
     const filtered = users.filter((u) => u.id !== id);
     writeJson(USERS_FILE, filtered);
+    if (typeof id === 'string') {
+      revokeUserSessions(id);
+    }
     res.json({ success: true });
   });
 
   app.post('/api/users/switch', (req, res) => {
+    const active = getActiveUser();
+    if (!active || active.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
     const { id } = req.body || {};
     const users = readJson<any[]>(USERS_FILE, []);
     const found = users.find((u) => u.id === id);
     if (!found) return res.status(404).json({ error: 'User not found' });
-    currentUserId = found.id;
-    res.json({ success: true, user: sanitizeUser(found) });
+    const oldSid = getActiveSessionId();
+    if (oldSid) {
+      writeSessions(readSessions().filter((s) => s.id !== oldSid));
+    }
+    const session = issueUserSession(req, res, found, true);
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'account_switch',
+      user_id: found.id,
+      username: found.username,
+      role: found.role || 'user',
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: `Switched from ${active.username}`,
+    });
+    res.json({ success: true, user: sanitizeUser(found), session_id: session.id });
   });
 
   // ---- Queue & Grab Routes ----
-  app.get('/api/queue', (_req, res) => {
+  app.get('/api/queue', (req, res) => {
+    const active = getActiveUser();
+    if (!active && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
     const list = Array.from(queue.values()).sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
@@ -2739,12 +4673,20 @@ async function startServer() {
   });
 
   // ---- History Routes ----
-  app.get('/api/history', (_req, res) => {
+  app.get('/api/history', (req, res) => {
+    const active = getActiveUser();
+    if (!active && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
     const history = readJson<any[]>(HISTORY_FILE, []);
     res.json(history);
   });
 
-  app.post('/api/history/clear', (_req, res) => {
+  app.post('/api/history/clear', (req, res) => {
+    const active = getActiveUser();
+    if (!active && !authenticateApiToken(req, 'admin').ok) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
     writeJson(HISTORY_FILE, []);
     res.json({ status: 'cleared' });
   });
@@ -2757,6 +4699,10 @@ async function startServer() {
       auto_dedup_schedule: 'off',
       auto_dedup_last_run: null,
       auto_dedup_last_summary: null,
+      auto_update_extractors: true,
+      extractor_update_interval_days: 14,
+      extractor_last_update: null,
+      extractor_last_update_summary: null,
       yt_naming_template: DEFAULT_YT_NAMING_TEMPLATE,
       music_naming_template: DEFAULT_MUSIC_NAMING_TEMPLATE,
       gallery_naming_template: DEFAULT_GALLERY_NAMING_TEMPLATE,
@@ -2787,6 +4733,7 @@ async function startServer() {
           }
           try {
             fs.mkdirSync(safeDir, { recursive: true });
+            fs.accessSync(safeDir, fs.constants.W_OK);
           } catch (err: any) {
             return res.status(400).json({
               error: `Cannot create or write to ${label} (${safeDir}): ${err?.message || 'permission denied'}`,
@@ -2815,6 +4762,12 @@ async function startServer() {
       const val = String(incoming.auto_dedup_schedule || 'off').toLowerCase();
       incoming.auto_dedup_schedule = val === 'daily' || val === 'weekly' ? val : 'off';
     }
+    if ('auto_update_extractors' in incoming) {
+      incoming.auto_update_extractors = Boolean(incoming.auto_update_extractors);
+    }
+    if ('extractor_update_interval_days' in incoming) {
+      incoming.extractor_update_interval_days = clampExtractorUpdateDays(incoming.extractor_update_interval_days);
+    }
     if ('yt_naming_template' in incoming) {
       try {
         incoming.yt_naming_template = sanitizeNamingTemplate(incoming.yt_naming_template, DEFAULT_YT_NAMING_TEMPLATE, true);
@@ -2824,14 +4777,21 @@ async function startServer() {
     }
     if ('music_naming_template' in incoming) {
       try {
-        incoming.music_naming_template = sanitizeNamingTemplate(incoming.music_naming_template, DEFAULT_MUSIC_NAMING_TEMPLATE, true);
+        incoming.music_naming_template = normalizeMusicNamingTemplate(
+          sanitizeNamingTemplate(incoming.music_naming_template, DEFAULT_MUSIC_NAMING_TEMPLATE, true)
+        );
       } catch (err: any) {
         return res.status(400).json({ error: err?.message || 'Invalid Music naming template.' });
       }
     }
+    if ('audio_bitrate' in incoming) {
+      incoming.audio_bitrate = normalizeAudioBitrate(incoming.audio_bitrate);
+    }
     if ('gallery_naming_template' in incoming) {
       try {
-        incoming.gallery_naming_template = sanitizeNamingTemplate(incoming.gallery_naming_template, DEFAULT_GALLERY_NAMING_TEMPLATE, false);
+        incoming.gallery_naming_template = normalizeGalleryNamingTemplate(
+          sanitizeNamingTemplate(incoming.gallery_naming_template, DEFAULT_GALLERY_NAMING_TEMPLATE, true)
+        );
       } catch (err: any) {
         return res.status(400).json({ error: err?.message || 'Invalid Gallery naming template.' });
       }
@@ -3097,8 +5057,19 @@ async function startServer() {
     };
     const nextUsers = [...users, newAdmin];
     writeJson(USERS_FILE, nextUsers);
-    if (switchSession || !currentUserId) {
-      currentUserId = newAdmin.id;
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'register',
+      user_id: newAdmin.id,
+      username: newAdmin.username,
+      role: 'admin',
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: 'Created via Quick Start admin setup',
+    });
+    if (switchSession || !active) {
+      issueUserSession(req, res, newAdmin, true);
     }
 
     res.status(201).json({
@@ -3615,7 +5586,11 @@ async function startServer() {
   });
 
   // ---- Metadata & Cover Editor ----
-  app.post('/api/metadata/editor/scan', (req, res) => {
+  app.post('/api/metadata/editor/scan', async (req, res) => {
+    const active = getActiveUser();
+    if (!active) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
     const settings = readJson<any>(SETTINGS_FILE, {});
     const defaultScanRoot = isSafeLibraryBasePath(settings.yt_base_path) || WORKSPACE_ROOT;
     const reqFolder = String(req.body?.folder || defaultScanRoot);
@@ -3628,26 +5603,62 @@ async function startServer() {
       .filter((f) => MEDIA_EXTS.has(path.extname(f).toLowerCase()) && !f.startsWith(TRASH_DIR) && !f.startsWith(TMP_DIR))
       .sort();
 
+    const probeMap = new Map<string, ProbedMediaDetails>();
+    const scanSlice = files.slice(0, 120);
+    for (let i = 0; i < scanSlice.length; i += 8) {
+      const chunk = scanSlice.slice(i, i + 8);
+      await Promise.all(
+        chunk.map(async (filePath) => {
+          try {
+            const infoPath = filePath.replace(/\.[^.]+$/, '.info.json');
+            const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+            const ext = path.extname(filePath).toLowerCase();
+            const needsProbe =
+              !fs.existsSync(infoPath) ||
+              !info.title ||
+              (!info.uploader && !info.artist) ||
+              (AUDIO_EXTS.has(ext) && !info.album);
+            if (needsProbe) {
+              probeMap.set(filePath, await probeMediaDetails(filePath));
+            }
+          } catch {
+            // ignore ffprobe errors on unreadable files
+          }
+        })
+      );
+    }
+
     const items = files.map((filePath) => {
       const infoPath = filePath.replace(/\.[^.]+$/, '.info.json');
       const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+      const probed = probeMap.get(filePath);
       const base = filePath.replace(/\.[^.]+$/, '');
+      const ext = path.extname(filePath).toLowerCase();
+      const isAudioFile = AUDIO_EXTS.has(ext);
       const localCover = ['.jpg', '.jpeg', '.png', '.webp'].map((e) => base + e).find((p) => fs.existsSync(p));
       const stat = fs.statSync(filePath);
+      const title = info.title || probed?.title || path.basename(filePath, path.extname(filePath));
+      const artist = info.uploader || info.artist || probed?.artist || probed?.albumArtist || '';
+      const album = info.album || probed?.album || '';
+      const date = info.upload_date || probed?.year || '';
+      const description = info.description || probed?.description || '';
       return {
         path: filePath,
         filename: path.basename(filePath),
-        title: info.title || path.basename(filePath, path.extname(filePath)),
-        artist: info.uploader || info.artist || '',
-        album: info.album || '',
-        date: info.upload_date || '',
-        description: info.description || '',
-        extension: path.extname(filePath).slice(1).toLowerCase(),
+        title,
+        artist,
+        album,
+        date,
+        description,
+        extension: ext.slice(1),
         size_bytes: stat.size,
-        has_cover: Boolean(localCover || info.cover_url),
+        has_cover: Boolean(localCover || info.cover_url || probed?.hasCover || isAudioFile),
         cover_url: localCover
           ? `/api/media-cover?path=${encodeURIComponent(localCover)}&t=${stat.mtimeMs}`
-          : info.cover_url || DEFAULT_YT_THUMB,
+          : info.cover_url ||
+            (isAudioFile
+              ? `/api/media/artwork?path=${encodeURIComponent(filePath)}&t=${stat.mtimeMs}`
+              : DEFAULT_YT_THUMB),
       };
     });
 
@@ -3662,47 +5673,71 @@ async function startServer() {
   });
 
   app.post('/api/metadata/editor/update', upload.single('cover'), async (req, res) => {
+    const active = getActiveUser();
+    if (!active) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
     const filePath = String(req.body?.file_path || '');
     const safeFile = safePathWithinLibraries(filePath);
     if (!safeFile || !fs.existsSync(safeFile)) {
       return res.status(400).json({ error: 'Invalid media file path' });
     }
 
+    const title = String(req.body?.title || '');
+    const artist = String(req.body?.artist || '');
+    const album = String(req.body?.album || '');
+    const date = String(req.body?.date || '');
+    const description = String(req.body?.description || '');
+
     const infoPath = safeFile.replace(/\.[^.]+$/, '.info.json');
     const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
-    info.title = String(req.body?.title || '');
-    info.uploader = String(req.body?.artist || '');
-    info.album = String(req.body?.album || '');
-    info.upload_date = String(req.body?.date || '');
-    info.description = String(req.body?.description || '');
+    info.title = title;
+    info.uploader = artist;
+    info.artist = artist;
+    info.album = album;
+    info.upload_date = date;
+    info.description = description;
 
+    let coverPath: string | null = null;
     if (req.file) {
-      const ext = path.extname(req.file.originalname).toLowerCase() || '.jpg';
-      const coverPath = safeFile.replace(/\.[^.]+$/, ext);
+      const coverExt = path.extname(req.file.originalname).toLowerCase() || '.jpg';
+      coverPath = safeFile.replace(/\.[^.]+$/, coverExt);
       fs.writeFileSync(coverPath, req.file.buffer);
       info.cover_url = `/api/media-cover?path=${encodeURIComponent(coverPath)}&t=${Date.now()}`;
+    }
 
-      // Embed cover for audio formats using ffmpeg if possible
-      if (['.mp3', '.flac', '.m4a'].includes(path.extname(safeFile).toLowerCase())) {
-        const tmpOut = `${safeFile}.tmp${path.extname(safeFile)}`;
-        try {
-          await execFileAsync(
-            'ffmpeg',
-            [
-              '-y',
-              '-i', safeFile,
-              '-i', coverPath,
-              '-map', '0:a',
-              '-map', '1:0',
-              '-c', 'copy',
-              '-id3v2_version', '3',
-              tmpOut,
-            ],
-            { timeout: 10000 }
-          );
+    const mediaExt = path.extname(safeFile).toLowerCase();
+    const canEmbedTags = ['.mp3', '.flac', '.m4a', '.mp4', '.mkv', '.m4v'].includes(mediaExt);
+    if (canEmbedTags) {
+      const ffmpegBin = resolveExecutable('ffmpeg') || 'ffmpeg';
+      const tmpOut = `${safeFile}.tmp${mediaExt}`;
+      const args: string[] = ['-y', '-v', 'error', '-i', safeFile];
+      if (coverPath && ['.mp3', '.flac', '.m4a'].includes(mediaExt)) {
+        args.push('-i', coverPath, '-map', '0:a', '-map', '1:0', '-c', 'copy', '-disposition:v:0', 'attached_pic');
+      } else {
+        args.push('-map', '0', '-c', 'copy');
+      }
+      args.push(
+        '-metadata', `title=${title}`,
+        '-metadata', `artist=${artist}`,
+        '-metadata', `album=${album}`,
+        '-metadata', `date=${date}`,
+        '-metadata', `description=${description}`,
+        '-metadata', `comment=${description}`
+      );
+      if (mediaExt === '.mp3') {
+        args.push('-id3v2_version', '3');
+      }
+      args.push(tmpOut);
+
+      try {
+        await execFileAsync(ffmpegBin, args, { timeout: 15000 });
+        if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 0) {
           fs.renameSync(tmpOut, safeFile);
-        } catch {
-          if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+        }
+      } catch {
+        if (fs.existsSync(tmpOut)) {
+          try { fs.unlinkSync(tmpOut); } catch {}
         }
       }
     }
@@ -3940,8 +5975,20 @@ async function startServer() {
     };
     users.push(newUser);
     writeJson(USERS_FILE, users);
-    currentUserId = newUser.id;
-    res.status(201).json({ success: true, user: sanitizeUser(newUser) });
+    const rememberMe = req.body?.remember_me !== false;
+    const session = issueUserSession(req, res, newUser, rememberMe);
+    const ua = String(req.headers['user-agent'] || '');
+    appendLoginHistory({
+      event: 'register',
+      user_id: newUser.id,
+      username: newUser.username,
+      role: newUser.role,
+      ip: getClientIp(req),
+      user_agent: ua,
+      device_label: describeUserAgent(ua),
+      detail: 'Self-registered account',
+    });
+    res.status(201).json({ success: true, user: sanitizeUser(newUser), session_id: session.id });
   });
 
   // ---- v2.0 Scheduled Downloads & Worker ----
@@ -4781,6 +6828,47 @@ async function startServer() {
     });
   });
 
+  function resolveAlbumFolderContext(safeFile: string, settings: any) {
+    const albumDir = path.dirname(safeFile);
+    const libraryRoots = new Set(
+      getAllowedLibraryRoots(settings).map((r) => (IS_WINDOWS ? r.toLowerCase() : r))
+    );
+    const normalizedDir = IS_WINDOWS ? albumDir.toLowerCase() : albumDir;
+    const isLibraryRoot = libraryRoots.has(normalizedDir);
+
+    let siblingAudioFiles: string[] = [safeFile];
+    if (!isLibraryRoot) {
+      try {
+        const entries = fs.readdirSync(albumDir, { withFileTypes: true });
+        const candidates = entries
+          .filter(
+            (ent) =>
+              ent.isFile() &&
+              AUDIO_EXTS.has(path.extname(ent.name).toLowerCase()) &&
+              !isUnmergedFragmentFile(ent.name)
+          )
+          .map((ent) => path.join(albumDir, ent.name))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+        if (candidates.length > 0) {
+          siblingAudioFiles = candidates.slice(0, 150);
+        }
+      } catch {
+        // keep [safeFile]
+      }
+    }
+
+    return { albumDir, isLibraryRoot, siblingAudioFiles };
+  }
+
+  function buildSignedAlbumZipUrl(albumDir: string, albumLabel: string, expMs: number) {
+    const cleanName = `${sanitizeSegment(albumLabel || path.basename(albumDir), 'album')}.zip`;
+    const dirSig = signDownloadToken(albumDir, expMs);
+    return {
+      album_zip_url: `/api/files/download-album?dir=${encodeURIComponent(albumDir)}&exp=${expMs}&sig=${dirSig}&name=${encodeURIComponent(cleanName)}`,
+      album_filename: cleanName,
+    };
+  }
+
   // ---- Signed "Send to Device" File Download (iOS / Cross-Device) ----
   app.post('/api/files/sign', (req, res) => {
     const active = getActiveUser();
@@ -4813,12 +6901,112 @@ async function startServer() {
     const sig = signDownloadToken(safeFile, expMs);
     const filename = path.basename(safeFile);
     const url = `/api/files/download?path=${encodeURIComponent(safeFile)}&exp=${expMs}&sig=${sig}`;
+
+    let albumFields: { album_zip_url?: string; album_filename?: string; track_count?: number } = {};
+    if (AUDIO_EXTS.has(path.extname(safeFile).toLowerCase())) {
+      const ctx = resolveAlbumFolderContext(safeFile, settings);
+      if (!ctx.isLibraryRoot && ctx.siblingAudioFiles.length > 1) {
+        const infoPath = safeFile.replace(/\.[^.]+$/, '.info.json');
+        const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+        const zipMeta = buildSignedAlbumZipUrl(
+          ctx.albumDir,
+          info.album || path.basename(ctx.albumDir),
+          expMs
+        );
+        albumFields = {
+          ...zipMeta,
+          track_count: ctx.siblingAudioFiles.length,
+        };
+      }
+    }
+
     res.json({
       url,
       filename,
       size_bytes: stat.size,
       expires_at: new Date(expMs).toISOString(),
+      ...albumFields,
     });
+  });
+
+  app.get('/api/files/download-album', async (req, res) => {
+    const rawDir = String(req.query.dir || '');
+    const expMs = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '');
+    const requestedName = String(req.query.name || 'album.zip');
+
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeDir = safePathWithinLibraries(rawDir, settings);
+    if (!safeDir || !verifyDownloadToken(safeDir, expMs, sig)) {
+      return res.status(403).send('Invalid or expired album download link.');
+    }
+    if (!fs.existsSync(safeDir) || !fs.statSync(safeDir).isDirectory()) {
+      return res.status(404).send('Album folder not found.');
+    }
+
+    const bundleExts = new Set([...AUDIO_EXTS, '.lrc', '.jpg', '.jpeg', '.png', '.webp']);
+    const entries = fs.readdirSync(safeDir, { withFileTypes: true });
+    const filePaths = entries
+      .filter((ent) => {
+        if (!ent.isFile() || isUnmergedFragmentFile(ent.name)) return false;
+        const ext = path.extname(ent.name).toLowerCase();
+        return bundleExts.has(ext);
+      })
+      .map((ent) => path.join(safeDir, ent.name))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+      .slice(0, 250);
+
+    const audioCount = filePaths.filter((p) => AUDIO_EXTS.has(path.extname(p).toLowerCase())).length;
+    if (audioCount === 0) {
+      return res.status(404).send('No audio tracks found in album folder.');
+    }
+
+    const baseName = requestedName.replace(/\.zip$/i, '');
+    const zipFilename = `${sanitizeSegment(baseName || path.basename(safeDir), 'album')}.zip`;
+    const tmpZip = path.join(os.tmpdir(), `mg-album-${crypto.randomUUID()}.zip`);
+
+    try {
+      const pyBin = resolveExecutable('python3') || resolveExecutable('python');
+      const zipBin = resolveExecutable('zip');
+      if (pyBin) {
+        const pyScript = `
+import os, sys, zipfile
+out_zip = sys.argv[1]
+paths = sys.argv[2:]
+with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for fp in paths:
+        if os.path.isfile(fp):
+            zf.write(fp, os.path.basename(fp))
+`;
+        await execFileAsync(pyBin, ['-c', pyScript, tmpZip, ...filePaths], { timeout: 60000 });
+      } else if (IS_WINDOWS) {
+        const psBin = resolveExecutable('pwsh') || resolveExecutable('powershell') || 'powershell.exe';
+        const quoted = filePaths.map((p) => `'${p.replace(/'/g, "''")}'`).join(',');
+        await execFileAsync(
+          psBin,
+          ['-NoProfile', '-Command', `Compress-Archive -LiteralPath ${quoted} -DestinationPath '${tmpZip.replace(/'/g, "''")}' -Force`],
+          { timeout: 60000 }
+        );
+      } else if (zipBin) {
+        await execFileAsync(zipBin, ['-j', '-q', tmpZip, ...filePaths], { timeout: 60000 });
+      } else {
+        throw new Error('python3 or zip utility is required to bundle album archives.');
+      }
+
+      res.setHeader('Content-Type', 'application/zip');
+      return res.download(tmpZip, zipFilename, () => {
+        try {
+          if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip);
+        } catch {
+          // ignore cleanup failure
+        }
+      });
+    } catch (err: any) {
+      try {
+        if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip);
+      } catch {}
+      return res.status(500).send(err?.message || 'Failed to package album archive.');
+    }
   });
 
   app.get('/api/files/download', (req, res) => {
@@ -4858,6 +7046,7 @@ async function startServer() {
       '.jpeg': 'image/jpeg',
       '.png': 'image/png',
       '.webp': 'image/webp',
+      '.gif': 'image/gif',
     };
     const contentType = mimeMap[ext] || 'application/octet-stream';
     const stat = fs.statSync(safeFile);
@@ -4887,6 +7076,486 @@ async function startServer() {
 
     res.setHeader('Content-Length', String(total));
     fs.createReadStream(safeFile).pipe(res);
+  });
+
+  // ---- Media Artwork & Full Music/Album Player Context ----
+  app.get('/api/media/artwork', async (req, res) => {
+    const rawPath = String(req.query.path || '');
+    const expMs = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '');
+    const active = getActiveUser();
+
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeFile = safePathWithinLibraries(rawPath, settings);
+    if (!safeFile) {
+      return res.status(403).end();
+    }
+    const tokenOk = Boolean(sig && verifyDownloadToken(safeFile, expMs, sig));
+    if (!active && !tokenOk) {
+      return res.status(401).end();
+    }
+    if (!fs.existsSync(safeFile) || !fs.statSync(safeFile).isFile()) {
+      return res.status(404).end();
+    }
+
+    const ext = path.extname(safeFile).toLowerCase();
+    if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
+      return res.sendFile(safeFile);
+    }
+
+    const sidecar = findSidecarCoverForAudio(safeFile);
+    if (sidecar && fs.existsSync(sidecar)) {
+      return res.sendFile(sidecar);
+    }
+
+    const stat = fs.statSync(safeFile);
+    fs.mkdirSync(COVERS_DIR, { recursive: true });
+    const cacheKey = crypto
+      .createHash('sha1')
+      .update(`${safeFile}:${stat.mtimeMs}:${stat.size}`)
+      .digest('hex');
+    const cachedArt = path.join(COVERS_DIR, `embedded-${cacheKey}.jpg`);
+    if (fs.existsSync(cachedArt) && fs.statSync(cachedArt).size > 0) {
+      return res.sendFile(cachedArt);
+    }
+
+    const ffmpegBin = resolveExecutable('ffmpeg') || 'ffmpeg';
+    try {
+      await execFileAsync(
+        ffmpegBin,
+        ['-y', '-v', 'error', '-i', safeFile, '-an', '-vcodec', 'mjpeg', '-frames:v', '1', cachedArt],
+        { timeout: 6000 }
+      );
+      if (fs.existsSync(cachedArt) && fs.statSync(cachedArt).size > 0) {
+        return res.sendFile(cachedArt);
+      }
+    } catch {
+      if (fs.existsSync(cachedArt)) {
+        try {
+          fs.unlinkSync(cachedArt);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return res.status(404).end();
+  });
+
+  app.post('/api/media/player-context', async (req, res) => {
+    const active = getActiveUser();
+    if (!active) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+
+    const jobId = String(req.body?.job_id || '').trim();
+    const rawFile = String(req.body?.file || '').trim();
+    const selectExactTrack = Boolean(req.body?.select_exact_track);
+    const fallbackUrl = String(req.body?.source_url || '').trim();
+    const fallbackTitle = String(req.body?.fallback_title || '').trim();
+    const fallbackThumb = String(req.body?.fallback_thumbnail || '').trim();
+
+    let jobRecord: JobRecord | undefined;
+    let candidatePath = rawFile;
+    if (jobId) {
+      jobRecord = queue.get(jobId);
+      if (!jobRecord || !jobRecord.file) {
+        return res.status(404).json({ error: 'Completed job file not found.' });
+      }
+      candidatePath = jobRecord.file;
+    }
+
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeFile = safePathWithinLibraries(candidatePath, settings);
+    if (!safeFile || !fs.existsSync(safeFile) || !fs.statSync(safeFile).isFile()) {
+      return res.status(404).json({ error: 'Media file not found on server.' });
+    }
+
+    const ext = path.extname(safeFile).toLowerCase();
+    const isAudio =
+      AUDIO_EXTS.has(ext) ||
+      (jobRecord?.mode === 'audio' && !['.mp4', '.mkv', '.webm', '.mov', '.m4v'].includes(ext));
+
+    const expMs = Date.now() + 3600_000;
+    const primaryUrls = buildSignedUrlsForFile(safeFile, expMs);
+    const primaryStat = fs.statSync(safeFile);
+    const primaryMeta = await probeMediaDetails(safeFile);
+    const primarySourceUrl = primaryMeta.sourceUrl || jobRecord?.url || fallbackUrl || '';
+
+    if (!isAudio) {
+      return res.json({
+        inlineUrl: primaryUrls.inlineUrl,
+        downloadUrl: primaryUrls.downloadUrl,
+        filename: path.basename(safeFile),
+        size_bytes: primaryStat.size,
+        isAudio: false,
+        title: primaryMeta.title || fallbackTitle || path.basename(safeFile),
+        artist: primaryMeta.artist || jobRecord?.uploader || '',
+        album: primaryMeta.album || '',
+        year: primaryMeta.year || '',
+        description: primaryMeta.description || '',
+        coverUrl: primaryMeta.hasCover ? `${primaryUrls.artworkUrl}&t=${primaryStat.mtimeMs}` : fallbackThumb || undefined,
+        sourceUrl: primarySourceUrl || undefined,
+        duration: primaryMeta.duration,
+        bitrate: primaryMeta.bitrate,
+        codec: primaryMeta.codec,
+        resolution: primaryMeta.resolution,
+      });
+    }
+
+    const albumDir = path.dirname(safeFile);
+    const libraryRoots = new Set(
+      getAllowedLibraryRoots(settings).map((r) => (IS_WINDOWS ? r.toLowerCase() : r))
+    );
+    const normalizedDir = IS_WINDOWS ? albumDir.toLowerCase() : albumDir;
+    const isLibraryRoot = libraryRoots.has(normalizedDir);
+
+    let siblingAudioFiles: string[] = [safeFile];
+    try {
+      const entries = fs.readdirSync(albumDir, { withFileTypes: true });
+      const candidates = entries
+        .filter(
+          (ent) =>
+            ent.isFile() &&
+            AUDIO_EXTS.has(path.extname(ent.name).toLowerCase()) &&
+            !isUnmergedFragmentFile(ent.name)
+        )
+        .map((ent) => path.join(albumDir, ent.name));
+      if (candidates.length > 0) {
+        siblingAudioFiles = candidates.slice(0, 150);
+      }
+    } catch {
+      // keep [safeFile]
+    }
+
+    // If stored directly in a flat library root, only group tracks sharing the same non-empty album tag
+    if (isLibraryRoot) {
+      if (!primaryMeta.album) {
+        siblingAudioFiles = [safeFile];
+      } else {
+        siblingAudioFiles = siblingAudioFiles.slice(0, 60);
+      }
+    }
+
+    const metaMap = new Map<string, { meta: ProbedMediaDetails; stat: fs.Stats }>();
+    metaMap.set(safeFile, { meta: primaryMeta, stat: primaryStat });
+
+    const remaining = siblingAudioFiles.filter((f) => f !== safeFile);
+    const batchSize = 6;
+    for (let i = 0; i < remaining.length; i += batchSize) {
+      const slice = remaining.slice(i, i + batchSize);
+      await Promise.all(
+        slice.map(async (f) => {
+          try {
+            const st = fs.statSync(f);
+            const m = await probeMediaDetails(f);
+            metaMap.set(f, { meta: m, stat: st });
+          } catch {
+            // skip unreadable files
+          }
+        })
+      );
+    }
+
+    let groupedFiles = Array.from(metaMap.keys());
+    if (isLibraryRoot && primaryMeta.album) {
+      const targetAlbumLower = primaryMeta.album.trim().toLowerCase();
+      groupedFiles = groupedFiles.filter((f) => {
+        if (f === safeFile) return true;
+        const m = metaMap.get(f)?.meta;
+        return m?.album && m.album.trim().toLowerCase() === targetAlbumLower;
+      });
+    }
+
+    // Derive sensible fallback album/artist names from Music/{artist}/{album} folder if tags are empty
+    const folderAlbumFallback = !isLibraryRoot ? path.basename(albumDir) : '';
+    const parentOfAlbumDir = path.dirname(albumDir);
+    const parentNorm = IS_WINDOWS ? parentOfAlbumDir.toLowerCase() : parentOfAlbumDir;
+    const folderArtistFallback =
+      !isLibraryRoot && !libraryRoots.has(parentNorm) ? path.basename(parentOfAlbumDir) : '';
+
+    const tracks = groupedFiles.map((filePath) => {
+      const entry = metaMap.get(filePath)!;
+      const m = entry.meta;
+      const st = entry.stat;
+      const urls = buildSignedUrlsForFile(filePath, expMs);
+      const trackAlbum = m.album || folderAlbumFallback || '';
+      const trackArtist = m.artist || folderArtistFallback || jobRecord?.uploader || '';
+      const coverUrl = m.hasCover
+        ? `${urls.artworkUrl}&t=${st.mtimeMs}`
+        : fallbackThumb || undefined;
+      return {
+        id: crypto.createHash('sha1').update(filePath).digest('hex').slice(0, 12),
+        path: filePath,
+        filename: path.basename(filePath),
+        inlineUrl: urls.inlineUrl,
+        downloadUrl: urls.downloadUrl,
+        coverUrl,
+        size_bytes: st.size,
+        title: m.title,
+        artist: trackArtist,
+        album: trackAlbum,
+        albumArtist: m.albumArtist || trackArtist,
+        trackNumber: m.trackNumber,
+        discNumber: m.discNumber,
+        year: m.year,
+        genre: m.genre,
+        duration: m.duration,
+        bitrate: m.bitrate,
+        codec: m.codec,
+        description: m.description,
+        sourceUrl: m.sourceUrl || primarySourceUrl || undefined,
+        hasLyrics: m.hasLyrics,
+        lyricsType: m.lyricsType,
+        lyricsLines: m.lyricsLines,
+        lyricsRaw: m.lyricsRaw,
+      };
+    });
+
+    tracks.sort((a, b) => {
+      const discA = a.discNumber ?? 1;
+      const discB = b.discNumber ?? 1;
+      if (discA !== discB) return discA - discB;
+      const trkA = a.trackNumber ?? 9999;
+      const trkB = b.trackNumber ?? 9999;
+      if (trkA !== trkB) return trkA - trkB;
+      return a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    const isCollectionSource =
+      /\/(album|playlist)\//i.test(primarySourceUrl) ||
+      jobRecord?.options?.playlist_mode === 'playlist';
+    const matchedIdx = tracks.findIndex((t) => t.path === safeFile);
+    // When opening a multi-track album/playlist from Queue/History, start on Track 1 unless a specific track was chosen
+    const activeIndex =
+      tracks.length > 1 && isCollectionSource && !selectExactTrack
+        ? 0
+        : matchedIdx >= 0
+        ? matchedIdx
+        : 0;
+    const activeTrack = tracks[activeIndex] || tracks[0];
+
+    const albumTitle =
+      activeTrack?.album ||
+      tracks.find((t) => t.album)?.album ||
+      folderAlbumFallback ||
+      fallbackTitle ||
+      activeTrack?.title ||
+      path.basename(safeFile);
+    const albumArtist =
+      activeTrack?.albumArtist ||
+      activeTrack?.artist ||
+      tracks.find((t) => t.albumArtist || t.artist)?.albumArtist ||
+      folderArtistFallback ||
+      '';
+    const albumYear = activeTrack?.year || tracks.find((t) => t.year)?.year || '';
+    const albumGenre = activeTrack?.genre || tracks.find((t) => t.genre)?.genre || '';
+    const albumDescription =
+      tracks.find((t) => t.description && t.description.trim())?.description || '';
+    const albumCover =
+      activeTrack?.coverUrl ||
+      tracks.find((t) => t.coverUrl)?.coverUrl ||
+      fallbackThumb ||
+      undefined;
+    const totalDuration = tracks.reduce(
+      (sum, t) => sum + (typeof t.duration === 'number' && Number.isFinite(t.duration) ? t.duration : 0),
+      0
+    );
+
+    const albumZipMeta =
+      tracks.length > 1 && !isLibraryRoot
+        ? buildSignedAlbumZipUrl(albumDir, albumTitle, expMs)
+        : null;
+
+    return res.json({
+      inlineUrl: activeTrack.inlineUrl,
+      downloadUrl: activeTrack.downloadUrl,
+      filename: activeTrack.filename,
+      size_bytes: activeTrack.size_bytes,
+      isAudio: true,
+      title: activeTrack.title,
+      artist: activeTrack.artist,
+      album: albumTitle,
+      albumArtist,
+      year: albumYear,
+      genre: albumGenre,
+      description: albumDescription,
+      coverUrl: albumCover,
+      sourceUrl: primarySourceUrl || undefined,
+      folderPath: albumDir,
+      duration: activeTrack.duration,
+      totalDuration: totalDuration > 0 ? totalDuration : null,
+      bitrate: activeTrack.bitrate,
+      codec: activeTrack.codec,
+      activeIndex,
+      tracks,
+      ...(albumZipMeta
+        ? {
+            albumZipUrl: albumZipMeta.album_zip_url,
+            albumFilename: albumZipMeta.album_filename,
+          }
+        : {}),
+    });
+  });
+
+  function writeSynthWavFile(filePath: string, freqHz: number, durationSec = 10) {
+    const sampleRate = 22050;
+    const numSamples = sampleRate * durationSec;
+    const dataBytes = numSamples * 2;
+    const buf = Buffer.alloc(44 + dataBytes);
+    buf.write('RIFF', 0);
+    buf.writeUInt32LE(36 + dataBytes, 4);
+    buf.write('WAVE', 8);
+    buf.write('fmt ', 12);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20); // PCM
+    buf.writeUInt16LE(1, 22); // mono
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write('data', 36);
+    buf.writeUInt32LE(dataBytes, 40);
+    for (let i = 0; i < numSamples; i++) {
+      const t = i / sampleRate;
+      const env = Math.min(1, t * 4) * Math.min(1, (durationSec - t) * 3) * 0.12;
+      const sample =
+        Math.sin(2 * Math.PI * freqHz * t) * 0.65 +
+        Math.sin(2 * Math.PI * freqHz * 1.5 * t) * 0.35;
+      buf.writeInt16LE(Math.round(sample * env * 32767), 44 + i * 2);
+    }
+    fs.writeFileSync(filePath, buf);
+  }
+
+  app.post('/api/media/sample-preview', async (_req, res) => {
+    const sampleDir = path.join(TMP_DIR, 'sample-album-preview');
+    fs.mkdirSync(sampleDir, { recursive: true });
+
+    const coverCandidate = path.resolve(process.cwd(), 'src', 'assets', 'images', 'cover_music_album_1795453947963.jpg');
+    const localCover = path.join(sampleDir, 'cover.jpg');
+    if (fs.existsSync(coverCandidate) && !fs.existsSync(localCover)) {
+      try {
+        fs.copyFileSync(coverCandidate, localCover);
+      } catch {
+        // fallback to client URL below
+      }
+    }
+
+    const sampleSpecs = [
+      {
+        filename: '01_Beam_Study.wav',
+        freq: 220,
+        title: 'Beam Study',
+        trackNumber: 1,
+        lrc: [
+          '[ti:Beam Study]',
+          '[ar:Klangwerk]',
+          '[al:Cobalt Architecture]',
+          '[00:00.20]Opening warm analog oscillators across the room',
+          '[00:02.50]Filtering sub-harmonics into midnight geometry',
+          '[00:05.00]Click any lyric line to jump straight to that moment',
+          '[00:07.80]Fading cleanly into the second movement',
+        ].join('\n'),
+        description:
+          'Opening instrumental from the Cobalt Architecture LP. Recorded on modular analog synthesizers with tape saturation and synced .lrc lyric markers.',
+      },
+      {
+        filename: '02_Midnight_Signal.wav',
+        freq: 293.66,
+        title: 'Midnight Signal',
+        trackNumber: 2,
+        lrc: [
+          '[ti:Midnight Signal]',
+          '[ar:Klangwerk]',
+          '[al:Cobalt Architecture]',
+          '[00:00.20]Signal locked on channel two at 320 kbps',
+          '[00:02.60]Use Repeat All to loop the album or Repeat One for this track',
+          '[00:05.20]Synced timecodes highlight automatically during playback',
+          '[00:08.00]Transitioning toward Sub Harmonic',
+        ].join('\n'),
+        description:
+          'Mid-album pulse study pairing arpeggiated fifths with synchronized LRC lyric cues.',
+      },
+      {
+        filename: '03_Sub_Harmonic.wav',
+        freq: 329.63,
+        title: 'Sub Harmonic',
+        trackNumber: 3,
+        lrc: '',
+        description: 'Closing ambient cadence from Cobalt Architecture.',
+      },
+    ];
+
+    const expMs = Date.now() + 3600_000;
+    const tracks = sampleSpecs.map((spec) => {
+      const filePath = path.join(sampleDir, spec.filename);
+      if (!fs.existsSync(filePath)) {
+        writeSynthWavFile(filePath, spec.freq, 10);
+      }
+      const stem = filePath.replace(/\.[^.]+$/, '');
+      const lrcPath = `${stem}.lrc`;
+      if (spec.lrc && !fs.existsSync(lrcPath)) {
+        fs.writeFileSync(lrcPath, spec.lrc, 'utf-8');
+      }
+      const stat = fs.statSync(filePath);
+      const urls = buildSignedUrlsForFile(filePath, expMs);
+      const parsedLyrics = parseLrcLyrics(spec.lrc);
+      return {
+        id: crypto.createHash('sha1').update(filePath).digest('hex').slice(0, 12),
+        path: filePath,
+        filename: spec.filename,
+        inlineUrl: urls.inlineUrl,
+        downloadUrl: urls.downloadUrl,
+        coverUrl: fs.existsSync(localCover) ? `${urls.artworkUrl}&t=${stat.mtimeMs}` : DEFAULT_MUSIC_THUMB,
+        size_bytes: stat.size,
+        title: spec.title,
+        artist: 'Klangwerk',
+        album: 'Cobalt Architecture',
+        albumArtist: 'Klangwerk',
+        trackNumber: spec.trackNumber,
+        discNumber: 1,
+        year: '2026',
+        genre: 'Electronic',
+        duration: 10,
+        bitrate: 352,
+        codec: 'WAV',
+        description: spec.description,
+        sourceUrl: 'https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC',
+        hasLyrics: parsedLyrics.lyricsType !== 'none',
+        lyricsType: parsedLyrics.lyricsType,
+        lyricsLines: parsedLyrics.lyricsLines,
+        lyricsRaw: parsedLyrics.lyricsRaw,
+      };
+    });
+
+    const first = tracks[0];
+    const sampleZipMeta = buildSignedAlbumZipUrl(sampleDir, 'Cobalt Architecture', expMs);
+    return res.json({
+      inlineUrl: first.inlineUrl,
+      downloadUrl: first.downloadUrl,
+      albumZipUrl: sampleZipMeta.album_zip_url,
+      albumFilename: sampleZipMeta.album_filename,
+      filename: first.filename,
+      size_bytes: first.size_bytes,
+      isAudio: true,
+      title: first.title,
+      artist: first.artist,
+      album: 'Cobalt Architecture',
+      albumArtist: 'Klangwerk',
+      year: '2026',
+      genre: 'Electronic',
+      description:
+        'Cobalt Architecture is a 3-track studio showcase demonstrating MediaGrabber v2.2 multi-track album playback, embedded/sidecar cover art, synchronized .lrc lyrics with click-to-seek, and Repeat/Shuffle controls.',
+      coverUrl: first.coverUrl,
+      sourceUrl: first.sourceUrl,
+      folderPath: sampleDir,
+      duration: first.duration,
+      totalDuration: 30,
+      bitrate: first.bitrate,
+      codec: first.codec,
+      activeIndex: 0,
+      tracks,
+    });
   });
 
   // ---- YouTube RSS Channel Feeds & Auto-Grab Poller ----
@@ -5233,6 +7902,29 @@ async function startServer() {
   }
 
   async function runPipUpgrade(pkg: 'yt-dlp' | 'spotdl' | 'gallery-dl'): Promise<{ ok: boolean; output: string }> {
+    const toolPath = resolveExecutable(pkg);
+    const venvPipCandidates = [
+      toolPath ? path.join(path.dirname(toolPath), IS_WINDOWS ? 'pip.exe' : 'pip') : '',
+      path.join(APP_ROOT, '.venv', IS_WINDOWS ? 'Scripts' : 'bin', IS_WINDOWS ? 'pip.exe' : 'pip'),
+      path.join(PACKAGE_ROOT, '.venv', IS_WINDOWS ? 'Scripts' : 'bin', IS_WINDOWS ? 'pip.exe' : 'pip'),
+      IS_WINDOWS ? '' : '/opt/mediagrabber/.venv/bin/pip',
+    ].filter(Boolean);
+
+    for (const pipCand of venvPipCandidates) {
+      try {
+        if (fs.existsSync(pipCand) && isWritableDirectoryPath(path.dirname(pipCand))) {
+          const { stdout, stderr } = await execFileAsync(
+            pipCand,
+            ['install', '--quiet', '--upgrade', pkg],
+            { timeout: 90000, env: buildToolEnv() }
+          );
+          return { ok: true, output: (stdout || stderr || `Upgraded ${pkg} via ${pipCand}.`).trim() };
+        }
+      } catch {
+        // fall through to python -m pip below
+      }
+    }
+
     const pyBin = resolveExecutable('python3') || resolveExecutable('python');
     if (!pyBin) {
       return { ok: false, output: `python${IS_WINDOWS ? '' : '3'} not found in PATH.` };
@@ -5276,27 +7968,45 @@ async function startServer() {
     res.json(report);
   });
 
-  app.post('/api/server/dependencies/update', async (req, res) => {
-    const active = getActiveUser();
-    if (!active || active.role !== 'admin') {
-      return res.status(403).json({ error: 'Administrator privileges required.' });
-    }
-    const rawTool = String(req.body?.tool || 'yt-dlp').trim();
-    const ALLOWED = new Set(['yt-dlp', 'spotdl', 'gallery-dl', 'all']);
-    if (!ALLOWED.has(rawTool)) {
-      return res.status(400).json({ error: 'Invalid dependency target.' });
-    }
-
-    const targets: ('yt-dlp' | 'spotdl' | 'gallery-dl')[] =
-      rawTool === 'all'
-        ? ['yt-dlp', 'spotdl', 'gallery-dl']
-        : [rawTool as 'yt-dlp' | 'spotdl' | 'gallery-dl'];
-
+  async function upgradeExtractorPackages(targets: ('yt-dlp' | 'spotdl' | 'gallery-dl')[]) {
     const logs: string[] = [];
     const updated: string[] = [];
     const failed: string[] = [];
+    const inSnap = !IS_WINDOWS && Boolean(process.env.SNAP);
+    const snapOverlayLib = inSnap
+      ? path.join(process.env.SNAP_USER_COMMON || SNAP_DATA_DIR || WORKSPACE_ROOT, 'extractors', 'lib')
+      : '';
 
     for (const tool of targets) {
+      if (inSnap && snapOverlayLib) {
+        const pyBin = resolveExecutable('python3') || resolveExecutable('python');
+        if (!pyBin) {
+          failed.push(tool);
+          logs.push(`[snap upgrade ${tool}]\npython3 not found.`);
+          continue;
+        }
+        try {
+          fs.mkdirSync(snapOverlayLib, { recursive: true });
+          const { stdout, stderr } = await execFileAsync(
+            pyBin,
+            ['-m', 'pip', 'install', '--no-cache-dir', '--upgrade', '--target', snapOverlayLib, tool],
+            { timeout: 90000, env: buildToolEnv() }
+          );
+          const shimBin = path.join(snapOverlayLib, 'bin', tool);
+          if (fs.existsSync(shimBin)) {
+            const rawShim = fs.readFileSync(shimBin, 'utf8').replace(/^#!.*python[^\r\n]*/i, '#!/usr/bin/env python3');
+            fs.writeFileSync(shimBin, rawShim);
+            fs.chmodSync(shimBin, 0o755);
+          }
+          logs.push(`[snap pip upgrade ${tool}]\n${(stdout || stderr || 'OK').trim()}`);
+          updated.push(tool);
+        } catch (errS: any) {
+          logs.push(`[snap pip upgrade ${tool}]\n${errS?.stderr || errS?.message || 'failed'}`);
+          failed.push(tool);
+        }
+        continue;
+      }
+
       if (tool === 'yt-dlp') {
         const ytdlpBin = resolveExecutable('yt-dlp');
         let done = false;
@@ -5347,6 +8057,114 @@ async function startServer() {
       }
     }
 
+    return { logs, updated, failed };
+  }
+
+  let scheduledExtractorUpdateRunning = false;
+  const EXTRACTOR_STAMP_FILE = path.join(STATE_DIR, '.extractor-last-update');
+
+  async function runScheduledExtractorUpdate(force = false) {
+    if (scheduledExtractorUpdateRunning) return { ok: false, skipped: true, reason: 'already_running' };
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const enabled = settings?.auto_update_extractors !== false;
+    const intervalDays = clampExtractorUpdateDays(settings?.extractor_update_interval_days);
+
+    if (!force) {
+      if (!enabled) return { ok: true, skipped: true, reason: 'disabled' };
+      const intervalMs = intervalDays * 86_400_000;
+      let lastMs = settings?.extractor_last_update ? new Date(settings.extractor_last_update).getTime() : 0;
+      if ((!Number.isFinite(lastMs) || lastMs <= 0) && fs.existsSync(EXTRACTOR_STAMP_FILE)) {
+        const rawEpoch = Number(fs.readFileSync(EXTRACTOR_STAMP_FILE, 'utf8').trim());
+        if (Number.isFinite(rawEpoch) && rawEpoch > 0) lastMs = rawEpoch * 1000;
+      }
+      if (Number.isFinite(lastMs) && lastMs > 0 && Date.now() - lastMs < intervalMs) {
+        return { ok: true, skipped: true, reason: 'not_due' };
+      }
+    }
+
+    scheduledExtractorUpdateRunning = true;
+    try {
+      const epochSec = Math.floor(Date.now() / 1000);
+      try {
+        fs.mkdirSync(STATE_DIR, { recursive: true });
+        fs.writeFileSync(EXTRACTOR_STAMP_FILE, `${epochSec}\n`);
+      } catch {
+        // ignore stamp write errors
+      }
+      const { logs, updated, failed } = await upgradeExtractorPackages(['yt-dlp', 'spotdl', 'gallery-dl']);
+      const nowIso = new Date().toISOString();
+      const summary =
+        updated.length > 0 && failed.length === 0
+          ? `Updated ${updated.join(', ')} (every ${intervalDays} days).`
+          : updated.length > 0
+          ? `Updated ${updated.join(', ')}; failed: ${failed.join(', ')}.`
+          : `Checked extractors; update failed for ${failed.join(', ')}.`;
+
+      const nextSettings = {
+        ...readJson<any>(SETTINGS_FILE, {}),
+        extractor_last_update: nowIso,
+        extractor_last_update_summary: summary,
+      };
+      writeJson(SETTINGS_FILE, nextSettings);
+      const report = await buildDependencyHealthReport();
+      return {
+        ok: updated.length > 0 && failed.length === 0,
+        skipped: false,
+        updated,
+        failed,
+        summary,
+        log: logs.join('\n\n'),
+        report,
+        settings: nextSettings,
+      };
+    } finally {
+      scheduledExtractorUpdateRunning = false;
+    }
+  }
+
+  setTimeout(() => {
+    void runScheduledExtractorUpdate(false);
+  }, 120_000);
+  setInterval(() => {
+    void runScheduledExtractorUpdate(false);
+  }, 6 * 3_600_000);
+
+  app.post('/api/server/dependencies/update', async (req, res) => {
+    const active = getActiveUser();
+    if (!active || active.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
+    const rawTool = String(req.body?.tool || 'yt-dlp').trim();
+    const ALLOWED = new Set(['yt-dlp', 'spotdl', 'gallery-dl', 'all']);
+    if (!ALLOWED.has(rawTool)) {
+      return res.status(400).json({ error: 'Invalid dependency target.' });
+    }
+
+    const targets: ('yt-dlp' | 'spotdl' | 'gallery-dl')[] =
+      rawTool === 'all'
+        ? ['yt-dlp', 'spotdl', 'gallery-dl']
+        : [rawTool as 'yt-dlp' | 'spotdl' | 'gallery-dl'];
+
+    const { logs, updated, failed } = await upgradeExtractorPackages(targets);
+    if (rawTool === 'all' && updated.length > 0) {
+      const nowIso = new Date().toISOString();
+      try {
+        fs.mkdirSync(STATE_DIR, { recursive: true });
+        fs.writeFileSync(EXTRACTOR_STAMP_FILE, `${Math.floor(Date.now() / 1000)}\n`);
+      } catch {
+        // ignore
+      }
+      const curSettings = readJson<any>(SETTINGS_FILE, {});
+      writeJson(SETTINGS_FILE, {
+        ...curSettings,
+        extractor_last_update: nowIso,
+        extractor_last_update_summary:
+          failed.length === 0
+            ? `Updated ${updated.join(', ')}.`
+            : `Updated ${updated.join(', ')}; failed: ${failed.join(', ')}.`,
+      });
+    }
+
     const report = await buildDependencyHealthReport();
     res.json({
       ok: updated.length > 0 && failed.length === 0,
@@ -5355,6 +8173,15 @@ async function startServer() {
       log: logs.join('\n\n'),
       report,
     });
+  });
+
+  app.post('/api/server/dependencies/run-scheduled', async (_req, res) => {
+    const active = getActiveUser();
+    if (!active || active.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
+    const result = await runScheduledExtractorUpdate(true);
+    res.json(result);
   });
 
   // ---- v2.0 Network Watchdog (NetWatch) ----
@@ -5735,7 +8562,13 @@ process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection:', reason);
 });
 
-startServer().catch((err) => {
+(async () => {
+  const handledCli = await runCliAuthCommandIfRequested();
+  if (handledCli) {
+    process.exit(0);
+  }
+  await startServer();
+})().catch((err) => {
   console.error('Failed to start MediaGrabber server:', err);
   process.exit(1);
 });

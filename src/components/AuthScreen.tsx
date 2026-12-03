@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, LogIn, UserPlus, Palette, Sun, Moon, ShieldCheck, BookOpen } from 'lucide-react';
+import { Eye, EyeOff, LogIn, UserPlus, Palette, Sun, Moon, ShieldCheck, BookOpen, KeyRound, ArrowLeft } from 'lucide-react';
 import { UserAccount } from '../types';
 import { BrandLogo } from './BrandLogo';
 
@@ -20,18 +20,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
   onNotify,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [password2, setPassword2] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [totpCode, setTotpCode] = useState('');
   const [needs2fa, setNeeds2fa] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Password Recovery state
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetCode, setResetCode] = useState('');
+  const [resetClear2fa, setResetClear2fa] = useState(false);
+  const [recoveryHintPath, setRecoveryHintPath] = useState('');
 
   useEffect(() => {
     fetch('/api/quickstart/status')
@@ -48,6 +56,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfoMessage('');
     setBusy(true);
     try {
       if (mode === 'login') {
@@ -57,6 +66,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           body: JSON.stringify({
             username: username.trim(),
             password,
+            remember_me: rememberMe,
             totp_code: needs2fa ? totpCode.trim() : undefined,
           }),
         });
@@ -70,7 +80,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
         onNotify('success', `Signed in as ${data.user.display_name}.`);
         onAuthenticated(data.user);
-      } else {
+      } else if (mode === 'register') {
         const res = await fetch('/api/auth/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -80,6 +90,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             email: email.trim() || undefined,
             password,
             password2,
+            remember_me: true,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -89,6 +100,52 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
         onNotify('success', `Account created (${data.user.role} role). Signed in as ${data.user.username}.`);
         onAuthenticated(data.user);
+      } else if (resetStep === 'request') {
+        const res = await fetch('/api/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: username.trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error || 'Unable to start password reset.');
+          return;
+        }
+        if (data.recovery_file_hint) {
+          setRecoveryHintPath(String(data.recovery_file_hint));
+        }
+        setInfoMessage(
+          data.message ||
+            'If that account exists, check your email or server logs (RECOVERY_CODE.txt) for your 15-minute recovery code.'
+        );
+        setResetStep('confirm');
+      } else {
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: username.trim(),
+            code: resetCode.trim(),
+            new_password: password,
+            confirm_password: password2,
+            clear_2fa: resetClear2fa,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data.error || 'Unable to reset password.');
+          return;
+        }
+        onNotify('success', data.message || 'Password updated. Sign in with your new password.');
+        setMode('login');
+        setResetStep('request');
+        setResetCode('');
+        setResetClear2fa(false);
+        setPassword('');
+        setPassword2('');
+        setNeeds2fa(false);
+        setTotpCode('');
+        setInfoMessage(data.message || 'Password updated. Sign in below.');
       }
     } finally {
       setBusy(false);
@@ -162,6 +219,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <h1 className="font-display text-lg font-semibold">
               {mode === 'login'
                 ? 'Sign in to MediaGrabber'
+                : mode === 'reset'
+                ? 'Reset Account Password'
                 : !hasAdmin
                 ? 'Create Administrator Account'
                 : 'Create a MediaGrabber Account'}
@@ -169,13 +228,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <p className="text-xs" style={{ color: 'var(--mg-muted)' }}>
               {mode === 'login'
                 ? 'Enter your credentials to access your download queue and library.'
+                : mode === 'reset'
+                ? 'Recover any administrator or standard user account using a recovery code.'
                 : !hasAdmin
                 ? 'First-run setup: the first account created will be your server Administrator.'
                 : 'New accounts are created with the standard "user" role by default.'}
             </p>
           </div>
 
-          {!hasAdmin && onOpenSetupGuide && (
+          {!hasAdmin && onOpenSetupGuide && mode !== 'reset' && (
             <div
               className="px-3.5 py-2.5 rounded-lg border flex items-center justify-between gap-3"
               style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
@@ -195,42 +256,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           )}
 
-          <div
-            className="grid grid-cols-2 gap-1 p-1 rounded-lg border"
-            style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
-          >
+          {mode !== 'reset' ? (
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-lg border"
+              style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setInfoMessage('');
+                }}
+                className="flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors"
+                style={{
+                  backgroundColor: mode === 'login' ? 'var(--mg-accent)' : 'transparent',
+                  color: mode === 'login' ? '#ffffff' : 'var(--mg-muted)',
+                }}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                  setInfoMessage('');
+                  setNeeds2fa(false);
+                }}
+                className="flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors"
+                style={{
+                  backgroundColor: mode === 'register' ? 'var(--mg-accent)' : 'transparent',
+                  color: mode === 'register' ? '#ffffff' : 'var(--mg-muted)',
+                }}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Create Account</span>
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
               onClick={() => {
                 setMode('login');
+                setResetStep('request');
                 setError('');
+                setInfoMessage('');
               }}
-              className="flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors"
-              style={{
-                backgroundColor: mode === 'login' ? 'var(--mg-accent)' : 'transparent',
-                color: mode === 'login' ? '#ffffff' : 'var(--mg-muted)',
-              }}
+              className="self-start inline-flex items-center gap-1.5 text-xs font-medium hover:underline"
+              style={{ color: 'var(--mg-accent)' }}
             >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sign In</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Sign In</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError('');
-                setNeeds2fa(false);
-              }}
-              className="flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors"
-              style={{
-                backgroundColor: mode === 'register' ? 'var(--mg-accent)' : 'transparent',
-                color: mode === 'register' ? '#ffffff' : 'var(--mg-muted)',
-              }}
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Create Account</span>
-            </button>
-          </div>
+          )}
 
           {error && (
             <div className="px-3.5 py-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-400">
@@ -238,18 +318,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           )}
 
+          {infoMessage && (
+            <div className="px-3.5 py-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-400">
+              {infoMessage}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
             <label className="flex flex-col gap-1 text-xs font-medium">
-              <span>Username</span>
+              <span>{mode === 'reset' ? 'Username or Email' : 'Username'}</span>
               <input
                 type="text"
                 required
                 minLength={mode === 'register' ? 3 : 1}
-                maxLength={32}
+                maxLength={64}
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. alex_media"
+                placeholder={mode === 'reset' ? 'admin or username' : 'e.g. alex_media'}
                 className="px-3 py-2 rounded-lg border text-sm outline-none"
                 style={{
                   backgroundColor: 'var(--mg-bg)',
@@ -294,38 +380,82 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            <label className="flex flex-col gap-1 text-xs font-medium">
-              <span>Password{mode === 'register' ? ' (min 8 chars)' : ''}</span>
-              <div className="relative">
+            {mode === 'reset' && resetStep === 'confirm' && (
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                <span>Recovery Code (from email or server log / RECOVERY_CODE.txt)</span>
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type="text"
                   required
-                  minLength={mode === 'register' ? 8 : 1}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3 py-2 pr-10 rounded-lg border text-sm outline-none"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value)}
+                  placeholder="A1B2-C3D4"
+                  className="px-3 py-2 rounded-lg border text-sm font-mono uppercase outline-none"
                   style={{
                     backgroundColor: 'var(--mg-bg)',
                     borderColor: 'var(--mg-border)',
                     color: 'var(--mg-text)',
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-70 hover:opacity-100"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </label>
+              </label>
+            )}
 
-            {mode === 'register' && (
+            {(mode !== 'reset' || resetStep === 'confirm') && (
               <label className="flex flex-col gap-1 text-xs font-medium">
-                <span>Confirm Password</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    {mode === 'reset'
+                      ? 'New Password (min 8 chars)'
+                      : `Password${mode === 'register' ? ' (min 8 chars)' : ''}`}
+                  </span>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('reset');
+                        setResetStep('request');
+                        setError('');
+                        setInfoMessage('');
+                        setPassword('');
+                        setPassword2('');
+                      }}
+                      className="text-[11px] font-medium hover:underline"
+                      style={{ color: 'var(--mg-accent)' }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={mode === 'login' ? 1 : 8}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 pr-10 rounded-lg border text-sm outline-none"
+                    style={{
+                      backgroundColor: 'var(--mg-bg)',
+                      borderColor: 'var(--mg-border)',
+                      color: 'var(--mg-text)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-70 hover:opacity-100"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </label>
+            )}
+
+            {(mode === 'register' || (mode === 'reset' && resetStep === 'confirm')) && (
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                <span>{mode === 'reset' ? 'Confirm New Password' : 'Confirm Password'}</span>
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
@@ -341,6 +471,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     color: 'var(--mg-text)',
                   }}
                 />
+              </label>
+            )}
+
+            {mode === 'reset' && resetStep === 'confirm' && (
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--mg-muted)' }}>
+                <input
+                  type="checkbox"
+                  checked={resetClear2fa}
+                  onChange={(e) => setResetClear2fa(e.target.checked)}
+                  className="accent-[var(--mg-accent)]"
+                />
+                <span>Also disable 2FA on this account</span>
+              </label>
+            )}
+
+            {mode === 'login' && (
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--mg-muted)' }}>
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="accent-[var(--mg-accent)]"
+                />
+                <span>Keep me signed in on this device (30 days)</span>
               </label>
             )}
 
@@ -378,6 +532,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <LogIn className="w-4 h-4" />
                   <span>{busy ? 'Signing in...' : 'Sign In'}</span>
                 </>
+              ) : mode === 'reset' ? (
+                <>
+                  <KeyRound className="w-4 h-4" />
+                  <span>
+                    {busy
+                      ? 'Processing...'
+                      : resetStep === 'request'
+                      ? 'Send / Generate Recovery Code'
+                      : 'Reset Password'}
+                  </span>
+                </>
               ) : (
                 <>
                   <UserPlus className="w-4 h-4" />
@@ -391,6 +556,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </>
               )}
             </button>
+
+            {mode === 'reset' && (
+              <div
+                className="p-3 rounded-lg border text-[11px] flex flex-col gap-1"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-muted)' }}
+              >
+                <div className="font-semibold" style={{ color: 'var(--mg-text)' }}>
+                  SSH Recovery Option (Headless Server)
+                </div>
+                <div>
+                  If you don&apos;t have SMTP configured, read the code from server logs or run over SSH:
+                </div>
+                <code className="font-mono text-[10px] break-all" style={{ color: 'var(--mg-accent)' }}>
+                  mediagrabber --reset-password {username.trim() || '<username>'}
+                </code>
+                {recoveryHintPath && (
+                  <code className="font-mono text-[10px] break-all opacity-80">
+                    Code file: {recoveryHintPath}
+                  </code>
+                )}
+                {resetStep === 'request' && (
+                  <button
+                    type="button"
+                    onClick={() => setResetStep('confirm')}
+                    className="self-start mt-1 text-[11px] font-medium hover:underline"
+                    style={{ color: 'var(--mg-accent)' }}
+                  >
+                    Already have a recovery code? Enter it
+                  </button>
+                )}
+              </div>
+            )}
           </form>
         </div>
       </main>
