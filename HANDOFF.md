@@ -1,7 +1,7 @@
-# MediaGrabber `v2.2` (Music & Album Player Release) — Main Handoff & Deployment Guide
+# MediaGrabber `v2.3` (OmniGrid Bridge, Live Radio & Books Release) — Main Handoff & Deployment Guide
 
 ## Summary
-**MediaGrabber `v2.2`** (GitHub tag **`v2.2`** / folder & project name **`mediagrabber-v2.2`** / archive **`mediagrabber-v2.2.zip`**) updates the **`mediagrabber`** branch (`https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2`), npm **`mediagrabber@2.2.0`**, Ubuntu Snap **`mediagrabber` `2.2.0`**, and Ubuntu/Debian **`mediagrabber_2.2.0_amd64.deb`**. It introduces the studio **Music & Album Preview Player** (multi-track album discovery, embedded/sidecar cover art, synchronized `.lrc` lyrics with click-to-seek, Repeat `Off / All / One`, Shuffle, Album Info tab, and OS/lockscreen `MediaSession` controls), **Full-Album `Save Album (.zip)`** packaging, `spotdl` `FFmpegError` failure detection, real ID3/FLAC tag read/write in Metadata & Cover Editor with quick library folder presets, Audio mode preservation on History "Grab Again", and consistent 401 session expiration handling.
+**MediaGrabber `v2.3`** (GitHub tag **`v2.3`** / folder & project name **`mediagrabber-v2.3`** / archive **`mediagrabber-v2.3.zip`**) updates the **`mediagrabber`** branch (`https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3`), npm **`mediagrabber@2.3.0`**, Ubuntu Snap **`mediagrabber` `2.3.0`**, and Ubuntu/Debian **`mediagrabber_2.3.0_amd64.deb`**. It bridges MediaGrabber to **OmniGrid 3.0** (`ai-mayhemyt/omnigrid`) with the token-authenticated `/api/omnigrid/*` Companion Bridge API, real-time **Live Radio ICY Track & Dynamic Cover Art Studio Deck** with `MediaSession` car/lockscreen sync, a complete **E-Books, Comics & Audiobooks** pipeline (`books_base_path`, built-in `.epub`/`.cbz`/`.pdf` reader, and `.m4b` chapter playback), and the official **Isometric Glass Deck** OmniGrid emblem & dark theme preset.
 
 ---
 
@@ -9,8 +9,8 @@
 
 | Platform | Fast CLI (`npm` / `npx`) | Standalone Binary (No Node) | Automated Installer (`Git` / `.zip`) | Native Linux Store / Package |
 | --- | --- | --- | --- | --- |
-| **Windows 10 & 11** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-win-x64.exe` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)) | `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask` | — |
-| **Linux (Ubuntu / Debian / LXC)** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-linux-x64` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)) | `sudo bash deploy/install-linux.sh --stable` | **[Snap Store](https://snapcraft.io/mediagrabber)** (`sudo snap install mediagrabber`) & **`mediagrabber_2.2.0_amd64.deb`** |
+| **Windows 10 & 11** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-win-x64.exe` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)) | `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask` | — |
+| **Linux (Ubuntu / Debian / LXC)** | `npm install -g mediagrabber`<br>`npx mediagrabber --open` | `mediagrabber-linux-x64` ([Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)) | `sudo bash deploy/install-linux.sh --stable` | **[Snap Store](https://snapcraft.io/mediagrabber)** (`sudo snap install mediagrabber`) & **`mediagrabber_2.3.0_amd64.deb`** |
 
 > **Mandatory Media Engines**: On every platform, **FFmpeg**, **`yt-dlp`**, **`spotdl`**, and **`gallery-dl`** are required (`ffmpeg` + Python extractors). The automated Windows (`install-windows.ps1`), Linux (`install-linux.sh`), `.deb` (`postinst`), and Snap installers handle all of these automatically; for standalone binary or npm installs, install FFmpeg + Python extractors first using the one-liners below.
 
@@ -18,7 +18,7 @@
 
 ## Windows 10 & Windows 11 — Download & Install Methods
 
-### Method 1: Global npm CLI or `npx` *(npm: `mediagrabber@2.2.0`)*
+### Method 1: Global npm CLI or `npx` *(npm: `mediagrabber@2.3.0`)*
 Install mandatory media engines once, then install or launch MediaGrabber from anywhere:
 ```powershell
 winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements
@@ -40,17 +40,17 @@ npx mediagrabber --open
    winget install --id Python.Python.3.12 -e --accept-package-agreements --accept-source-agreements
    python -m pip install --upgrade pip yt-dlp spotdl gallery-dl
    ```
-2. Download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)** and launch it:
+2. Download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)** and launch it:
    ```cmd
    mediagrabber-win-x64.exe --open
    # Or specify custom port and workspace directory:
    mediagrabber-win-x64.exe --port 3000 --data-dir "%LOCALAPPDATA%\MediaGrabber" --open
    ```
 
-### Method 3: Unified Release Zip (`mediagrabber-v2.2.zip` — Windows & Linux in One Archive)
-Download **`mediagrabber-v2.2.zip`** from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)** (or **Utilities → Server Manager → Download Bundle (.zip)**), extract to `C:\MediaGrabber`, and run the Windows installer:
+### Method 3: Unified Release Zip (`mediagrabber-v2.3.zip` — Windows & Linux in One Archive)
+Download **`mediagrabber-v2.3.zip`** from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)** (or **Utilities → Server Manager → Download Bundle (.zip)**), extract to `C:\MediaGrabber`, and run the Windows installer:
 ```powershell
-Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.2.zip" -DestinationPath "C:\MediaGrabber" -Force
+Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.3.zip" -DestinationPath "C:\MediaGrabber" -Force
 cd C:\MediaGrabber
 Set-ExecutionPolicy -Scope Process Bypass
 .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
@@ -85,18 +85,18 @@ sudo bash deploy/install-linux.sh --stable
 ```
 *(Pass `--nightly` instead of `--stable` to track the `mediagrabber-nightly` branch.)*
 
-### Method 2: Unified Release Zip (`mediagrabber-v2.2.zip` via Download / SFTP & SSH)
-Download **`mediagrabber-v2.2.zip`** from GitHub Releases (or upload via SFTP to `~`), extract, and install:
+### Method 2: Unified Release Zip (`mediagrabber-v2.3.zip` via Download / SFTP & SSH)
+Download **`mediagrabber-v2.3.zip`** from GitHub Releases (or upload via SFTP to `~`), extract, and install:
 ```bash
-curl -fsSL -o ~/mediagrabber-v2.2.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.2/mediagrabber-v2.2.zip
-sudo unzip -o ~/mediagrabber-v2.2.zip -d /opt/mediagrabber && \
+curl -fsSL -o ~/mediagrabber-v2.3.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.3/mediagrabber-v2.3.zip
+sudo unzip -o ~/mediagrabber-v2.3.zip -d /opt/mediagrabber && \
 cd /opt/mediagrabber && \
 sudo bash deploy/install-linux.sh --stable && \
 sudo systemctl restart mediagrabber && \
 curl -s http://127.0.0.1:3000/healthz
 ```
 
-### Method 3: Global npm CLI or `npx` *(npm: `mediagrabber@2.2.0`)*
+### Method 3: Global npm CLI or `npx` *(npm: `mediagrabber@2.3.0`)*
 Install mandatory system engines once, then install or run via npm:
 ```bash
 sudo apt update && sudo apt install -y ffmpeg jq python3 python3-pip
@@ -112,9 +112,9 @@ npx mediagrabber --open
 *(Customize workspace/port anytime: `MEDIAGRABBER_DATA_DIR=/var/lib/mediagrabber mediagrabber --port 3000`.)*
 
 ### Method 4: Standalone Linux Binary (`mediagrabber-linux-x64` — No Node.js Required)
-Install FFmpeg + Python extractors, then download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)**:
+Install FFmpeg + Python extractors, then download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)**:
 ```bash
-curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.2/mediagrabber-linux-x64
+curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.3/mediagrabber-linux-x64
 chmod +x mediagrabber-linux-x64
 ./mediagrabber-linux-x64 --port 3000 --data-dir /var/lib/mediagrabber --open
 ```
@@ -124,7 +124,7 @@ Builds and installs a native `.deb` package with `systemd` service, `/usr/bin/me
 ```bash
 cd /opt/mediagrabber
 npm run build:deb
-sudo apt install -y ./dist-deb/mediagrabber_2.2.0_amd64.deb
+sudo apt install -y ./dist-deb/mediagrabber_2.3.0_amd64.deb
 ```
 
 ### Method 6: Ubuntu App Store (`Snap`)
@@ -137,17 +137,28 @@ mediagrabber --open
 # Or build & publish locally via Snapcraft:
 sudo snap install snapcraft --classic
 sg lxd -c "snapcraft clean && snapcraft pack"
-sudo snap install ./mediagrabber_2.2.0_amd64.snap --dangerous
+sudo snap install ./mediagrabber_2.3.0_amd64.snap --dangerous
 sudo snap connect mediagrabber:removable-media
 export SNAPCRAFT_STORE_CREDENTIALS="$(cat ~/snapcraft.auth)"
-snapcraft upload --release=stable mediagrabber_2.2.0_amd64.snap
+snapcraft upload --release=stable mediagrabber_2.3.0_amd64.snap
 ```
 
 ---
 
-## Complete Feature Inventory (`v2.0` → `v2.2`)
+## Complete Feature Inventory (`v2.0` → `v2.3`)
 
-### 1. New & Fixed in `v2.2` Release
+### 1. New in `v2.3` Release (OmniGrid 3.0 Bridge)
+- **Dynamic Live Radio Metadata & Artwork (`server/radioMetadata.ts`, `UtilitiesView.tsx`, `server.ts`)**:
+  - `GET /api/radio/now-playing` connects with `Icy-MetaData: 1`, parses `StreamTitle` (`Artist - Title`) / `.pls` / `.m3u`, and queries iTunes Search for `600x600` album covers (with station favicon fallback and 30-min TTL caching).
+  - Live Studio Radio Deck displays changing track cover art, artist/station metadata, volume/mute controls, and pushes live cover art updates to OS lockscreens & Bluetooth car head units via `navigator.mediaSession`.
+- **E-Books, Comics & Audiobooks Pipeline (`server/booksHelper.ts`, `MediaPlayerModal.tsx`, `SettingsView.tsx`, `server.ts`)**:
+  - Added configurable `books_base_path` (`Books` workspace folder) indexed across `/api/stats`, `/api/storage`, Metadata Editor, and Deduplicator.
+  - Supports `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi`, `.azw3`, and `.m4b` audiobooks with `ffprobe -show_chapters` chapter detection, clickable chapter jump, speed selector (`1x`–`2x`), built-in EPUB reader (Obsidian/Sepia/Paper themes + font scaling), and keyboard-navigable CBZ comic viewer.
+- **OmniGrid 3.0 Companion Bridge API & Branding (`server.ts`, `SettingsView.tsx`, `Modals.tsx`)**:
+  - Added Bearer-token endpoints `/api/omnigrid/verify`, `/api/omnigrid/catalog`, `/api/omnigrid/radio/now-playing`, and `/api/omnigrid/grab` for standalone **OmniGrid 3.0** (`ai-mayhemyt/omnigrid`) servers.
+  - Set the official **Isometric Glass Deck** emblem and `OmniGrid Dark` palette preset in Theme Editor.
+
+### 2. New & Fixed in `v2.2` Release
 - **Studio Music & Album Preview Player (`MediaPlayerModal.tsx`, `server.ts`)**:
   - Automatically scans the containing album folder (filtered cleanly by album tag inside flat libraries), parses ID3/FLAC/MP4 tags via `ffprobe`, sorts by Disc/Track number, and displays a full clickable multi-track album player with square album cover art (`/api/media/artwork` reading sidecar and cached embedded artwork).
   - Includes a synchronized **Lyrics** tab parsing `.lrc` timecodes and embedded lyrics with auto-scroll & click-to-seek, an **Album Info & Description** tab, **Shuffle**, **Repeat (`Off` / `All` / `One`)**, **Prev/Next Track**, keyboard shortcuts, and OS/lockscreen **`navigator.mediaSession`** controls.
@@ -227,15 +238,15 @@ snapcraft upload --release=stable mediagrabber_2.2.0_amd64.snap
 
 ---
 
-## Maintainer Sync & Release Reference (`v2.2`)
+## Maintainer Sync & Release Reference (`v2.3`)
 
 Recommended release names:
-- **Project / App Name**: `MediaGrabber v2.2` (folder: `mediagrabber-v2.2`)
-- **GitHub Tag & Release Title**: `v2.2` — `MediaGrabber v2.2 (Music & Album Player, Full-Album Zip & Metadata Fixes)`
-- **Unified Release Zip**: `mediagrabber-v2.2.zip`
-- **Ubuntu / Debian `.deb`**: `mediagrabber_2.2.0_amd64.deb`
-- **Ubuntu Snap**: `mediagrabber_2.2.0_amd64.snap`
-- **npm Package**: `mediagrabber@2.2.0`
+- **Project / App Name**: `MediaGrabber v2.3` (folder: `mediagrabber-v2.3`)
+- **GitHub Tag & Release Title**: `v2.3` — `MediaGrabber v2.3 (OmniGrid Bridge, Live Radio & Books)`
+- **Unified Release Zip**: `mediagrabber-v2.3.zip`
+- **Ubuntu / Debian `.deb`**: `mediagrabber_2.3.0_amd64.deb`
+- **Ubuntu Snap**: `mediagrabber_2.3.0_amd64.snap`
+- **npm Package**: `mediagrabber@2.3.0`
 
 If updating the **`mediagrabber`** branch, GitHub Release, npm, and Snap Store from `/opt/mediagrabber`:
 
@@ -244,36 +255,36 @@ cd /opt/mediagrabber
 sudo chown -R "$USER:$USER" /opt/mediagrabber
 git checkout mediagrabber
 git add -A
-git commit -m "Release MediaGrabber v2.2 (Music & Album Player, album zip & metadata fixes)"
+git commit -m "Release MediaGrabber v2.3 (OmniGrid Bridge, Live Radio & Books)"
 git push origin mediagrabber
-git tag -f -a v2.2 -m "MediaGrabber v2.2"
-git push -f origin v2.2
+git tag -f -a v2.3 -m "MediaGrabber v2.3"
+git push -f origin v2.3
 
 # Optional: publish updated npm & Snap builds
 npm run build && npm run build:server
 npm publish --access public --otp=123456
 sg lxd -c "snapcraft clean && snapcraft pack"
 export SNAPCRAFT_STORE_CREDENTIALS="$(cat ~/snapcraft.auth)"
-snapcraft upload --release=stable mediagrabber_2.2.0_amd64.snap
+snapcraft upload --release=stable mediagrabber_2.3.0_amd64.snap
 
-gh release create v2.2 \
-  ./mediagrabber-v2.2.zip \
-  ./dist-deb/mediagrabber_2.2.0_amd64.deb \
-  --title "MediaGrabber v2.2" \
+gh release create v2.3 \
+  ./mediagrabber-v2.3.zip \
+  ./dist-deb/mediagrabber_2.3.0_amd64.deb \
+  --title "MediaGrabber v2.3" \
   --notes-file HANDOFF.md
 ```
 
-*(Note: Pushing the `v2.2` tag also triggers [`.github/workflows/build-binaries.yml`](./.github/workflows/build-binaries.yml), which automatically builds and attaches `mediagrabber-win-x64.exe`, `mediagrabber-linux-x64`, and `mediagrabber-v2.2.zip` to the GitHub Release.)*
+*(Note: Pushing the `v2.3` tag also triggers [`.github/workflows/build-binaries.yml`](./.github/workflows/build-binaries.yml), which automatically builds and attaches `mediagrabber-win-x64.exe`, `mediagrabber-linux-x64`, and `mediagrabber-v2.3.zip` to the GitHub Release.)*
 
 ---
 
 ## Distribution & Repository Links
 - **GitHub Repository**: `https://github.com/ai-mayhemyt/mediagrabber`
-- **Full Release Branch**: `mediagrabber` (target for **`v2.2`**)
+- **Full Release Branch**: `mediagrabber` (target for **`v2.3`**)
 - **Nightly Branch**: `mediagrabber-nightly`
-- **GitHub Release (`v2.2`)**: `https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2`
-- **npm Package (`mediagrabber@2.2.0`)**: `https://www.npmjs.com/package/mediagrabber`
+- **GitHub Release (`v2.3`)**: `https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3`
+- **npm Package (`mediagrabber@2.3.0`)**: `https://www.npmjs.com/package/mediagrabber`
 - **Companion Jellyfin Plugin**: `https://github.com/ai-mayhemyt/MediaGrabber-Jellyfin-Edition`
 - **Ubuntu App Store (Snap)**: `https://snapcraft.io/mediagrabber` (`snap/snapcraft.yaml`)
-- **Debian/Ubuntu Package**: `deploy/build-deb.sh` → `dist-deb/mediagrabber_2.2.0_<arch>.deb`
+- **Debian/Ubuntu Package**: `deploy/build-deb.sh` → `dist-deb/mediagrabber_2.3.0_<arch>.deb`
 

@@ -34,6 +34,12 @@ import {
   History,
   MonitorSmartphone,
 } from 'lucide-react';
+import omnigridUnifiedImg from '../assets/images/omnigrid_logo_icon_1796327002139.jpg';
+import omnigridDialImg from '../assets/images/omnigrid_dial_prism_1796327289333.jpg';
+import omnigridIsometricImg from '../assets/images/omnigrid_isometric_stack_1796327291006.jpg';
+import omnigridMonogramImg from '../assets/images/omnigrid_og_monogram_1796327290111.jpg';
+import omnigridPillarsImg from '../assets/images/omnigrid_four_pillars_1796327290725.jpg';
+import omnigridSheetImg from '../assets/images/omnigrid_brand_concept_1796327002776.jpg';
 import {
   ActiveView,
   ApiToken,
@@ -79,7 +85,68 @@ export const THEME_PRESETS: Record<string, { label: string; colors: ThemeColors;
     isLight: true,
     colors: { bg: '#eef2f6', sidebar: '#e2e8f0', card: '#f8fafc', border: '#cbd5e1', text: '#0f172a', accent: '#0284c7' },
   },
+  omnigrid: {
+    label: 'OmniGrid Dark',
+    colors: { bg: '#0a0d14', sidebar: '#07090f', card: '#111622', border: '#1e293b', text: '#f1f5f9', accent: '#2563eb' },
+  },
 };
+
+const OMNIGRID_LOGO_CONCEPTS = [
+  {
+    id: 'unified',
+    name: 'Unified Broadcast Grid',
+    subtitle: '2x2 Grid + Play Prism + Vinyl & Radio Waves',
+    description:
+      'Combines a 4-tile grid, play chevron, vinyl ring, and live radio broadcast arcs with a warm amber signal dot.',
+    src: omnigridUnifiedImg,
+    aspect: 'square' as const,
+  },
+  {
+    id: 'dial',
+    name: 'Head-Unit Tuner Dial',
+    subtitle: 'Car-Dashboard Bezel + Beveled Glass Grid',
+    description:
+      'Brushed tuner ring inspired by modern car infotainment head units framing a 2x2 prism and live amber LED.',
+    src: omnigridDialImg,
+    aspect: 'square' as const,
+  },
+  {
+    id: 'isometric',
+    name: 'Isometric Glass Deck',
+    subtitle: '4-Pillar Glowing Glass Tiles',
+    description:
+      'Four floating obsidian-glass tiles lit in Cobalt (Cinema), Violet (Books), Amber (Live Radio), and Cyan (Music).',
+    src: omnigridIsometricImg,
+    aspect: 'square' as const,
+  },
+  {
+    id: 'monogram',
+    name: 'OG Frequency Monogram',
+    subtitle: 'Segmented Tuner Ring + Grid Play Notch',
+    description:
+      'Modernist geometric "O + G" emblem combining a broadcast ring, grid bars, play cut, and live amber pulse dot.',
+    src: omnigridMonogramImg,
+    aspect: 'square' as const,
+  },
+  {
+    id: 'pillars',
+    name: 'Four-Pillar Spectrum Tile',
+    subtitle: 'Cinema · Music · Live Radio · E-Books',
+    description:
+      'Direct 2x2 category badge explicitly showing Movies, Equalizer Audio, Live Radio Waves, and Open E-Book pages.',
+    src: omnigridPillarsImg,
+    aspect: 'square' as const,
+  },
+  {
+    id: 'sheet',
+    name: 'Studio Palette & Pillar Board',
+    subtitle: 'Full Brand Identity Concept Sheet',
+    description:
+      'Wide brand board pairing the geometric grid-play mark with matching obsidian #0A0D14 UI category iconography.',
+    src: omnigridSheetImg,
+    aspect: 'wide' as const,
+  },
+];
 
 async function copyTextSafe(text: string): Promise<boolean> {
   try {
@@ -1434,6 +1501,8 @@ export const ThemeModal: React.FC<{
   const [isLightDraft, setIsLightDraft] = useState(themeMode === 'light');
   const [presetKey, setPresetKey] = useState('custom');
   const [initialSnapshot, setInitialSnapshot] = useState<{ colors: ThemeColors; isLight: boolean } | null>(null);
+  const [modalTab, setModalTab] = useState<'theme' | 'omnigrid'>('theme');
+  const [selectedLogoId, setSelectedLogoId] = useState<string>('isometric');
 
   useEffect(() => {
     if (open) {
@@ -1449,6 +1518,9 @@ export const ThemeModal: React.FC<{
   }, [open, colors, themeMode]);
 
   if (!open) return null;
+
+  const selectedLogo =
+    OMNIGRID_LOGO_CONCEPTS.find((c) => c.id === selectedLogoId) || OMNIGRID_LOGO_CONCEPTS[0];
 
   const updateDraft = (nextColors: ThemeColors, nextLight: boolean, nextPreset = 'custom') => {
     setDraft(nextColors);
@@ -1467,84 +1539,199 @@ export const ThemeModal: React.FC<{
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div
-        className="w-full max-w-xl rounded-xl border p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-2xl rounded-xl border p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
         style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4" style={{ color: 'var(--mg-accent)' }} />
-            <h3 className="font-display text-sm font-semibold">Theme Editor</h3>
+            <h3 className="font-display text-sm font-semibold">Theme Editor &amp; Brand Concepts</h3>
           </div>
-          <button type="button" onClick={handleCancel} className="p-1 rounded border" style={{ borderColor: 'var(--mg-border)' }}>
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs font-medium">
-            <span>Theme Presets</span>
+          <div className="flex items-center gap-2">
             <div
               className="inline-flex rounded-lg border p-0.5"
               style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
             >
               <button
                 type="button"
-                onClick={() => updateDraft(draft, false, presetKey)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
+                onClick={() => setModalTab('theme')}
+                className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
                 style={{
-                  backgroundColor: !isLightDraft ? 'var(--mg-accent)' : 'transparent',
-                  color: !isLightDraft ? '#ffffff' : 'var(--mg-muted)',
+                  backgroundColor: modalTab === 'theme' ? 'var(--mg-accent)' : 'transparent',
+                  color: modalTab === 'theme' ? '#ffffff' : 'var(--mg-muted)',
                 }}
               >
-                <Moon className="w-3 h-3" />
-                <span>Dark</span>
+                Theme Colors
               </button>
               <button
                 type="button"
-                onClick={() => updateDraft(draft, true, presetKey)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
+                onClick={() => setModalTab('omnigrid')}
+                className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
                 style={{
-                  backgroundColor: isLightDraft ? 'var(--mg-accent)' : 'transparent',
-                  color: isLightDraft ? '#ffffff' : 'var(--mg-muted)',
+                  backgroundColor: modalTab === 'omnigrid' ? 'var(--mg-accent)' : 'transparent',
+                  color: modalTab === 'omnigrid' ? '#ffffff' : 'var(--mg-muted)',
                 }}
               >
-                <Sun className="w-3 h-3" />
-                <span>Light</span>
+                OmniGrid 3.0 Logos (6)
               </button>
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {Object.entries(THEME_PRESETS).map(([k, p]) => {
-              const selected = presetKey === k;
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => updateDraft(p.colors, Boolean(p.isLight), k)}
-                  className="flex items-center gap-2 p-2 rounded-lg border text-left text-xs transition-colors"
-                  style={{
-                    backgroundColor: 'var(--mg-bg)',
-                    borderColor: selected ? 'var(--mg-accent)' : 'var(--mg-border)',
-                    color: 'var(--mg-text)',
-                  }}
-                >
-                  <span className="inline-flex items-center -space-x-1 shrink-0">
-                    <span
-                      className="w-3.5 h-3.5 rounded-full border border-white/20"
-                      style={{ backgroundColor: p.colors.bg }}
-                    />
-                    <span
-                      className="w-3.5 h-3.5 rounded-full border border-white/20"
-                      style={{ backgroundColor: p.colors.accent }}
-                    />
-                  </span>
-                  <span className="truncate font-medium">{p.label}</span>
-                </button>
-              );
-            })}
+            <button type="button" onClick={handleCancel} className="p-1 rounded border" style={{ borderColor: 'var(--mg-border)' }}>
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
+
+        {modalTab === 'omnigrid' ? (
+          <div className="flex flex-col gap-4">
+            <div
+              className="rounded-xl border p-4 grid grid-cols-1 sm:grid-cols-[176px_1fr] gap-4 items-center"
+              style={{ backgroundColor: '#0a0d14', borderColor: '#1e293b', color: '#f1f5f9' }}
+            >
+              <div className="w-full max-w-[176px] mx-auto aspect-square rounded-xl overflow-hidden border border-slate-800 bg-[#07090f] flex items-center justify-center">
+                <img
+                  src={selectedLogo.src}
+                  alt={selectedLogo.name}
+                  referrerPolicy="no-referrer"
+                  className={selectedLogo.aspect === 'wide' ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
+                />
+              </div>
+              <div className="flex flex-col gap-2 min-w-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
+                      {selectedLogo.id === 'isometric' ? 'OmniGrid 3.0 · Official Brand Emblem' : 'OmniGrid 3.0 Concept'}
+                    </div>
+                    <h4 className="font-display text-base font-semibold mt-0.5">{selectedLogo.name}</h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateDraft(THEME_PRESETS.omnigrid.colors, false, 'omnigrid')}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white shrink-0"
+                    style={{ backgroundColor: '#2563eb' }}
+                  >
+                    {presetKey === 'omnigrid' ? 'OmniGrid Theme Active' : 'Preview OmniGrid Theme'}
+                  </button>
+                </div>
+                <div className="text-xs text-slate-300 font-medium">{selectedLogo.subtitle}</div>
+                <p className="text-xs text-slate-400 leading-relaxed">{selectedLogo.description}</p>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-slate-300">
+                  {[
+                    ['#0A0D14', 'Canvas'],
+                    ['#111622', 'Surface'],
+                    ['#2563EB', 'Cobalt'],
+                    ['#06B6D4', 'Cyan'],
+                    ['#F59E0B', 'Radio'],
+                    ['#8B5CF6', 'Books'],
+                  ].map(([hex, label]) => (
+                    <span key={hex} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-slate-800 bg-[#111622]">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: hex }} />
+                      <span>{label}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {OMNIGRID_LOGO_CONCEPTS.map((concept) => {
+                const active = concept.id === selectedLogo.id;
+                return (
+                  <button
+                    key={concept.id}
+                    type="button"
+                    onClick={() => setSelectedLogoId(concept.id)}
+                    className="group rounded-xl border p-2 text-left flex flex-col gap-2 transition-colors"
+                    style={{
+                      backgroundColor: 'var(--mg-bg)',
+                      borderColor: active ? 'var(--mg-accent)' : 'var(--mg-border)',
+                    }}
+                  >
+                    <div className="w-full aspect-square rounded-lg overflow-hidden bg-[#0a0d14] border border-white/10">
+                      <img
+                        src={concept.src}
+                        alt={concept.name}
+                        referrerPolicy="no-referrer"
+                        className={concept.aspect === 'wide' ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{concept.name}</div>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--mg-muted)' }}>
+                        {concept.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between text-xs font-medium">
+                <span>Theme Presets</span>
+                <div
+                  className="inline-flex rounded-lg border p-0.5"
+                  style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => updateDraft(draft, false, presetKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
+                    style={{
+                      backgroundColor: !isLightDraft ? 'var(--mg-accent)' : 'transparent',
+                      color: !isLightDraft ? '#ffffff' : 'var(--mg-muted)',
+                    }}
+                  >
+                    <Moon className="w-3 h-3" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateDraft(draft, true, presetKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors"
+                    style={{
+                      backgroundColor: isLightDraft ? 'var(--mg-accent)' : 'transparent',
+                      color: isLightDraft ? '#ffffff' : 'var(--mg-muted)',
+                    }}
+                  >
+                    <Sun className="w-3 h-3" />
+                    <span>Light</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Object.entries(THEME_PRESETS).map(([k, p]) => {
+                  const selected = presetKey === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => updateDraft(p.colors, Boolean(p.isLight), k)}
+                      className="flex items-center gap-2 p-2 rounded-lg border text-left text-xs transition-colors"
+                      style={{
+                        backgroundColor: 'var(--mg-bg)',
+                        borderColor: selected ? 'var(--mg-accent)' : 'var(--mg-border)',
+                        color: 'var(--mg-text)',
+                      }}
+                    >
+                      <span className="inline-flex items-center -space-x-1 shrink-0">
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: p.colors.bg }}
+                        />
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: p.colors.accent }}
+                        />
+                      </span>
+                      <span className="truncate font-medium">{p.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           {(
@@ -1630,6 +1817,8 @@ export const ThemeModal: React.FC<{
             Primary Action
           </span>
         </div>
+          </>
+        )}
 
         <div className="flex justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--mg-border)' }}>
           <button

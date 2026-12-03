@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# MediaGrabber v2.2 — Linux Server Auto-Installer (Ubuntu/Debian)
+# MediaGrabber v2.3 — Linux Server Auto-Installer (Ubuntu/Debian)
 # Usage:
 #   ./deploy/install-linux.sh [--stable | --nightly]
 #   RELEASE_CHANNEL=stable ./deploy/install-linux.sh

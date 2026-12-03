@@ -1,4 +1,4 @@
-# MediaGrabber v2.2 - Windows 10 & Windows 11 Auto-Installer
+# MediaGrabber v2.3 - Windows 10 & Windows 11 Auto-Installer
 param(
     [ValidateSet("stable", "nightly", "")]
     [string]$Channel = "",
@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "==> MediaGrabber v2.2 Windows Installer" -ForegroundColor Cyan
+Write-Host "==> MediaGrabber v2.3 Windows Installer" -ForegroundColor Cyan
 
 $osBuild = [Environment]::OSVersion.Version.Build
 $winLabel = if ($osBuild -ge 22000) { "Windows 11 (Build $osBuild)" } else { "Windows 10 (Build $osBuild)" }

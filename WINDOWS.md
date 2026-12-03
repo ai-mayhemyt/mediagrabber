@@ -2,7 +2,7 @@
 
 <img src="public/logo.png" alt="MediaGrabber" width="320" />
 
-# MediaGrabber `v2.2` — Windows 10 & Windows 11 Guide
+# MediaGrabber `v2.3` — Windows 10 & Windows 11 Guide
 
 Complete setup, standalone `.exe` binary, mandatory extractors (`yt-dlp`, `spotdl`, `gallery-dl`, `ffmpeg`), npm CLI, `grab.ps1`, startup task, and troubleshooting guide for **Windows 11** (`-Windows11`) and **Windows 10** (`-Windows10`).
 
@@ -22,9 +22,9 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
 ```
 
-**Or from Unified Release Zip (`mediagrabber-v2.2.zip` from [GitHub Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)):**
+**Or from Unified Release Zip (`mediagrabber-v2.3.zip` from [GitHub Releases](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)):**
 ```powershell
-Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.2.zip" -DestinationPath "C:\MediaGrabber" -Force
+Expand-Archive -Path "$HOME\Downloads\mediagrabber-v2.3.zip" -DestinationPath "C:\MediaGrabber" -Force
 cd C:\MediaGrabber
 Set-ExecutionPolicy -Scope Process Bypass
 .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
@@ -54,7 +54,7 @@ When you first open **`http://127.0.0.1:3000`**, MediaGrabber launches cleanly w
 
 No Node.js installation is required to run the prebuilt Windows executable:
 
-1. Download **`mediagrabber-win-x64.exe`** from [GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2).
+1. Download **`mediagrabber-win-x64.exe`** from [GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3).
 2. Place it in a folder such as `C:\MediaGrabber\mediagrabber.exe`.
 3. Install **mandatory** FFmpeg & extractors (via **WinGet** + Python):
    ```powershell
@@ -75,7 +75,7 @@ No Node.js installation is required to run the prebuilt Windows executable:
 
 ---
 
-## Option 3: Global npm Package or `npx` (`mediagrabber@2.2.0`)
+## Option 3: Global npm Package or `npx` (`mediagrabber@2.3.0`)
 
 Ensure `ffmpeg`, `yt-dlp`, `spotdl`, and `gallery-dl` are installed (see Option 2 step 3), then:
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a Debian/Ubuntu .deb package for MediaGrabber v2.2
+# Build a Debian/Ubuntu .deb package for MediaGrabber v2.3
 # Usage: bash deploy/build-deb.sh [--skip-build]
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 STAGE_DIR="$ROOT_DIR/dist-deb/stage"
 OUT_DEB="$ROOT_DIR/dist-deb/mediagrabber_${VERSION}_${ARCH}.deb"

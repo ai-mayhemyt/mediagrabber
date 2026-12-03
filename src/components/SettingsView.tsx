@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { CookieStatusMap, MediaGrabberSettings } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import omnigridIsometricImg from '../assets/images/omnigrid_isometric_stack_1796327291006.jpg';
 
 interface NotificationControlProps {
   isEnabled: boolean;
@@ -45,6 +46,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [scanningJellyfin, setScanningJellyfin] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [copiedRepoUrl, setCopiedRepoUrl] = useState(false);
+  const [copiedBridgeUrl, setCopiedBridgeUrl] = useState(false);
   const [cookieStatus, setCookieStatus] = useState<CookieStatusMap | null>(null);
   const [cookiePasteKind, setCookiePasteKind] = useState<'youtube' | 'gallery' | null>(null);
   const [cookiePasteText, setCookiePasteText] = useState('');
@@ -335,6 +337,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               style={inputStyle}
             />
           </label>
+          <label className="flex flex-col gap-1.5 text-xs font-medium">
+            <span>Books, Comics &amp; Audiobooks Base Path</span>
+            <input
+              type="text"
+              value={settings.books_base_path || ''}
+              onChange={(e) => updateField('books_base_path', e.target.value)}
+              placeholder="/media/Books"
+              className={`${inputClass} font-mono`}
+              style={inputStyle}
+            />
+          </label>
         </div>
 
         <div className="pt-2 border-t flex flex-col gap-3" style={{ borderColor: 'var(--mg-border)' }}>
@@ -577,6 +590,87 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               {copiedRepoUrl ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedRepoUrl ? 'Copied' : 'Copy Repo URL'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="mt-1 p-4 rounded-lg border flex flex-col gap-3"
+          style={{ backgroundColor: '#0a0d14', borderColor: '#1e293b', color: '#f1f5f9' }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <img
+                src={omnigridIsometricImg}
+                alt="OmniGrid 3.0 Emblem"
+                referrerPolicy="no-referrer"
+                className="w-11 h-11 rounded-lg border border-slate-700 shrink-0 object-cover"
+              />
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-white">
+                  OmniGrid 3.0 Companion Bridge Ready (Movies, Music, Live Radio &amp; Books)
+                </h3>
+                <p className="text-[11px] mt-1 leading-relaxed text-slate-300">
+                  MediaGrabber v2.3 serves token-authenticated catalog, dynamic ICY radio cover metadata, and chaptered audiobook/ebook streams for the standalone OmniGrid 3.0 media hub. Generate a <strong className="text-white">read</strong> or <strong className="text-white">download</strong> key in Account → API Tokens.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono text-slate-300">
+            <div className="px-2.5 py-1.5 rounded border border-slate-800 bg-[#111622] truncate">
+              GET /api/omnigrid/verify
+            </div>
+            <div className="px-2.5 py-1.5 rounded border border-slate-800 bg-[#111622] truncate">
+              GET /api/omnigrid/catalog
+            </div>
+            <div className="px-2.5 py-1.5 rounded border border-slate-800 bg-[#111622] truncate">
+              GET /api/omnigrid/radio/now-playing
+            </div>
+            <div className="px-2.5 py-1.5 rounded border border-slate-800 bg-[#111622] truncate">
+              POST /api/omnigrid/grab
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}
+              onFocus={(e) => e.currentTarget.select()}
+              aria-label="OmniGrid Bridge Server URL"
+              className={`${inputClass} font-mono text-xs flex-1`}
+              style={{ backgroundColor: '#111622', borderColor: '#1e293b', color: '#f1f5f9' }}
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const originUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+                try {
+                  if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(originUrl);
+                  } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = originUrl;
+                    ta.style.position = 'fixed';
+                    ta.style.left = '-9999px';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                  }
+                  setCopiedBridgeUrl(true);
+                  onNotify('success', 'Copied OmniGrid Bridge Server URL.');
+                  setTimeout(() => setCopiedBridgeUrl(false), 2000);
+                } catch {
+                  onNotify('error', 'Select the server URL field to copy.');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
+              style={{ borderColor: '#334155', color: '#f1f5f9', backgroundColor: '#111622' }}
+            >
+              {copiedBridgeUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedBridgeUrl ? 'Copied' : 'Copy Bridge URL'}</span>
             </button>
           </div>
         </div>

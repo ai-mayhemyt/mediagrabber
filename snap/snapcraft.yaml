@@ -1,6 +1,6 @@
 name: mediagrabber
 base: core22
-version: '2.2.0'
+version: '2.3.0'
 summary: Self-hosted media downloader, queue console & Jellyfin companion
 description: |
   MediaGrabber is a self-hosted media ingestion and download queue console

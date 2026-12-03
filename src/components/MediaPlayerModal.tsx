@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Disc3,
   Download,
   ExternalLink,
   FileText,
+  Headphones,
   Info,
   ListMusic,
   Music,
@@ -18,10 +22,11 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { MediaPreviewItem, MediaPreviewTrack } from '../types';
+import { CbzPageEntry, EpubChapterItem, MediaPreviewItem, MediaPreviewTrack } from '../types';
 
-type PlayerTab = 'tracks' | 'lyrics' | 'info';
+type PlayerTab = 'tracks' | 'chapters' | 'lyrics' | 'info';
 type RepeatMode = 'off' | 'all' | 'one';
+type ReaderTheme = 'obsidian' | 'sepia' | 'paper';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -98,11 +103,29 @@ export const MediaPlayerModal: React.FC<{
   const [shuffle, setShuffle] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [autoScrollLyrics, setAutoScrollLyrics] = useState(true);
   const [coverBroken, setCoverBroken] = useState(false);
 
+  // E-Book & Comic Reader state
+  const [epubChapters, setEpubChapters] = useState<EpubChapterItem[]>([]);
+  const [epubChapterIdx, setEpubChapterIdx] = useState(0);
+  const [epubLoading, setEpubLoading] = useState(false);
+  const [epubError, setEpubError] = useState('');
+  const [readerTheme, setReaderTheme] = useState<ReaderTheme>('obsidian');
+  const [readerFontPx, setReaderFontPx] = useState(16);
+
+  const [cbzPages, setCbzPages] = useState<CbzPageEntry[]>([]);
+  const [cbzPageIdx, setCbzPageIdx] = useState(0);
+  const [cbzLoading, setCbzLoading] = useState(false);
+  const [cbzError, setCbzError] = useState('');
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+
+  const isBookOrComic = media?.mediaType === 'ebook' || media?.mediaType === 'comic';
+  const extLower = (media?.extension || media?.filename.split('.').pop() || '').toLowerCase();
+  const chaptersList = useMemo(() => (Array.isArray(media?.chapters) ? media!.chapters! : []), [media]);
 
   // Reset player state when opening a new media item
   useEffect(() => {
@@ -118,8 +141,17 @@ export const MediaPlayerModal: React.FC<{
     setAudioDuration(tracks[initialIdx]?.duration || 0);
     setIsPlaying(false);
     setCoverBroken(false);
-    // Default to Tracks tab for multi-track albums, or Lyrics if single track with lyrics
-    if (tracks.length > 1) {
+    setPlaybackRate(1);
+    setEpubChapters([]);
+    setEpubChapterIdx(0);
+    setEpubError('');
+    setCbzPages([]);
+    setCbzPageIdx(0);
+    setCbzError('');
+
+    if (media.mediaType === 'audiobook' && Array.isArray(media.chapters) && media.chapters.length > 0 && tracks.length <= 1) {
+      setActiveTab('chapters');
+    } else if (tracks.length > 1) {
       setActiveTab('tracks');
     } else if (tracks[initialIdx]?.hasLyrics) {
       setActiveTab('lyrics');
@@ -128,6 +160,52 @@ export const MediaPlayerModal: React.FC<{
     }
   }, [media, tracks]);
 
+  // Fetch EPUB chapters or CBZ page list when opening an e-book or comic
+  useEffect(() => {
+    if (!media || !isBookOrComic || !media.folderPath) return;
+    let cancelled = false;
+    if (extLower === 'epub') {
+      setEpubLoading(true);
+      setEpubError('');
+      fetch(`/api/books/epub/chapters?path=${encodeURIComponent(media.folderPath)}`, { cache: 'no-store' })
+        .then(async (r) => {
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(data.error || 'Could not load EPUB chapters');
+          if (!cancelled) {
+            setEpubChapters(Array.isArray(data.chapters) ? data.chapters : []);
+            setEpubChapterIdx(0);
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) setEpubError(err?.message || 'Failed to parse EPUB');
+        })
+        .finally(() => {
+          if (!cancelled) setEpubLoading(false);
+        });
+    } else if (extLower === 'cbz') {
+      setCbzLoading(true);
+      setCbzError('');
+      fetch(`/api/books/cbz/pages?path=${encodeURIComponent(media.folderPath)}`, { cache: 'no-store' })
+        .then(async (r) => {
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(data.error || 'Could not load comic pages');
+          if (!cancelled) {
+            setCbzPages(Array.isArray(data.pages) ? data.pages : []);
+            setCbzPageIdx(0);
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) setCbzError(err?.message || 'Failed to load comic archive');
+        })
+        .finally(() => {
+          if (!cancelled) setCbzLoading(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [media?.folderPath, isBookOrComic, extLower]);
+
   const activeTrack = tracks[activeIndex] || tracks[0] || null;
 
   // Reset cover broken state whenever active track cover changes
@@ -135,13 +213,14 @@ export const MediaPlayerModal: React.FC<{
     setCoverBroken(false);
   }, [activeTrack?.coverUrl, media?.coverUrl]);
 
-  // Keep audio element volume synced
+  // Keep audio element volume & playback rate synced
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = muted ? 0 : volume;
     audio.muted = muted;
-  }, [volume, muted]);
+    audio.playbackRate = playbackRate;
+  }, [volume, muted, playbackRate]);
 
   // Auto-play active track when activeIndex or media changes
   useEffect(() => {
@@ -385,10 +464,30 @@ export const MediaPlayerModal: React.FC<{
         onClose();
         return;
       }
-      if (!media.isAudio) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (isBookOrComic) {
+        if (extLower === 'cbz' && cbzPages.length > 0) {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setCbzPageIdx((p) => Math.max(0, p - 1));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setCbzPageIdx((p) => Math.min(cbzPages.length - 1, p + 1));
+          }
+        } else if (extLower === 'epub' && epubChapters.length > 0) {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setEpubChapterIdx((c) => Math.max(0, c - 1));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setEpubChapterIdx((c) => Math.min(epubChapters.length - 1, c + 1));
+          }
+        }
+        return;
+      }
+      if (!media.isAudio) return;
       if (e.code === 'Space' && tag !== 'button' && tag !== 'a') {
         e.preventDefault();
         handleTogglePlay();
@@ -402,9 +501,345 @@ export const MediaPlayerModal: React.FC<{
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media, currentTime, audioDuration]);
+  }, [media, currentTime, audioDuration, isBookOrComic, extLower, cbzPages.length, epubChapters.length]);
 
   if (!media) return null;
+
+  // E-Book & Comic Reader Modal (.epub, .cbz, .pdf, etc.)
+  if (isBookOrComic) {
+    const activeEpubChapter = epubChapters[epubChapterIdx] || null;
+    const readerPalette =
+      readerTheme === 'sepia'
+        ? { bg: '#f4ecd8', text: '#3b2f1e', muted: '#7a684e', border: '#dfd2b5' }
+        : readerTheme === 'paper'
+        ? { bg: '#f8fafc', text: '#0f172a', muted: '#475569', border: '#cbd5e1' }
+        : { bg: '#0a0d14', text: '#f1f5f9', muted: '#94a3b8', border: '#1e293b' };
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5">
+        <div
+          className="w-full max-w-5xl rounded-xl border flex flex-col overflow-hidden h-[90vh]"
+          style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
+        >
+          <div
+            className="flex items-center justify-between gap-3 px-4 py-3 border-b shrink-0"
+            style={{ backgroundColor: 'var(--mg-sidebar)', borderColor: 'var(--mg-border)' }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BookOpen className="w-4 h-4 shrink-0" style={{ color: '#8b5cf6' }} />
+              <div className="min-w-0">
+                <h3 className="font-display text-sm font-semibold truncate" style={{ color: 'var(--mg-text)' }}>
+                  {media.title || media.filename}
+                </h3>
+                <p className="text-xs font-mono tabular-nums truncate" style={{ color: 'var(--mg-muted)' }}>
+                  {[
+                    media.author || media.artist || null,
+                    extLower.toUpperCase(),
+                    formatBytes(media.size_bytes),
+                    extLower === 'cbz' && cbzPages.length > 0 ? `${cbzPages.length} pages` : null,
+                    extLower === 'epub' && epubChapters.length > 0 ? `${epubChapters.length} chapters` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {extLower === 'epub' && (
+                <div className="hidden sm:flex items-center gap-1.5 mr-1">
+                  <div
+                    className="inline-flex rounded-lg border p-0.5 text-[11px]"
+                    style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+                  >
+                    {(['obsidian', 'sepia', 'paper'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setReaderTheme(mode)}
+                        className="px-2 py-1 rounded capitalize font-medium"
+                        style={{
+                          backgroundColor: readerTheme === mode ? 'var(--mg-accent)' : 'transparent',
+                          color: readerTheme === mode ? '#fff' : 'var(--mg-muted)',
+                        }}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReaderFontPx((s) => Math.max(13, s - 1))}
+                    className="px-2 py-1 rounded border text-xs font-mono"
+                    style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                    aria-label="Decrease font size"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReaderFontPx((s) => Math.min(24, s + 1))}
+                    className="px-2 py-1 rounded border text-xs font-mono"
+                    style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                    aria-label="Increase font size"
+                  >
+                    A+
+                  </button>
+                </div>
+              )}
+
+              <a
+                href={media.downloadUrl}
+                download={media.filename}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                style={{ backgroundColor: 'var(--mg-accent)' }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save {extLower.toUpperCase()}</span>
+              </a>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg border"
+                style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                aria-label="Close reader"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {extLower === 'pdf' ? (
+            <div className="flex-1 min-h-0 flex flex-col bg-[#07090f]">
+              <iframe
+                src={media.inlineUrl}
+                title={media.title || media.filename}
+                className="w-full flex-1 border-0"
+              />
+            </div>
+          ) : extLower === 'cbz' ? (
+            <div className="flex-1 min-h-0 flex flex-col bg-[#07090f]">
+              {cbzLoading ? (
+                <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+                  Loading comic pages...
+                </div>
+              ) : cbzError || cbzPages.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-400">
+                  <p>{cbzError || 'No image pages found inside this CBZ archive.'}</p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-3">
+                    <img
+                      src={`/api/books/cbz/page?path=${encodeURIComponent(media.folderPath || '')}&page=${cbzPageIdx}`}
+                      alt={`Page ${cbzPageIdx + 1} of ${cbzPages.length}`}
+                      className="max-h-full max-w-full object-contain rounded shadow-lg"
+                    />
+                  </div>
+                  <div
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 border-t shrink-0"
+                    style={{ backgroundColor: 'var(--mg-sidebar)', borderColor: 'var(--mg-border)' }}
+                  >
+                    <button
+                      type="button"
+                      disabled={cbzPageIdx <= 0}
+                      onClick={() => setCbzPageIdx((p) => Math.max(0, p - 1))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-40"
+                      style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Previous</span>
+                    </button>
+                    <div className="flex items-center gap-2 text-xs font-mono tabular-nums" style={{ color: 'var(--mg-text)' }}>
+                      <span>Page</span>
+                      <select
+                        value={cbzPageIdx}
+                        onChange={(e) => setCbzPageIdx(Number(e.target.value))}
+                        className="px-2 py-1 rounded border text-xs"
+                        style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                      >
+                        {cbzPages.map((pg) => (
+                          <option key={pg.index} value={pg.index}>
+                            {pg.index + 1} / {cbzPages.length}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cbzPageIdx >= cbzPages.length - 1}
+                      onClick={() => setCbzPageIdx((p) => Math.min(cbzPages.length - 1, p + 1))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-40"
+                      style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : extLower === 'epub' ? (
+            <div className="grid grid-cols-1 md:grid-cols-12 flex-1 min-h-0">
+              <aside
+                className="md:col-span-4 border-b md:border-b-0 md:border-r flex flex-col max-h-48 md:max-h-none overflow-y-auto"
+                style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+              >
+                <div
+                  className="px-3.5 py-2.5 border-b text-xs font-semibold flex items-center justify-between"
+                  style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-muted)' }}
+                >
+                  <span>Chapters ({epubChapters.length})</span>
+                </div>
+                <div className="divide-y" style={{ borderColor: 'var(--mg-border)' }}>
+                  {epubChapters.map((ch, idx) => {
+                    const active = idx === epubChapterIdx;
+                    return (
+                      <button
+                        key={ch.id || idx}
+                        type="button"
+                        onClick={() => setEpubChapterIdx(idx)}
+                        className="w-full text-left px-3.5 py-2.5 text-xs transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--mg-card)' : 'transparent',
+                          color: active ? 'var(--mg-accent)' : 'var(--mg-text)',
+                          borderColor: 'var(--mg-border)',
+                        }}
+                      >
+                        <div className="font-medium truncate">{ch.title}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </aside>
+              <div
+                className="md:col-span-8 flex flex-col min-h-0"
+                style={{ backgroundColor: readerPalette.bg, color: readerPalette.text }}
+              >
+                <div className="flex-1 overflow-y-auto px-6 py-6 sm:px-10">
+                  {epubLoading ? (
+                    <div className="text-xs" style={{ color: readerPalette.muted }}>
+                      Extracting EPUB chapters...
+                    </div>
+                  ) : epubError ? (
+                    <div className="text-xs text-red-400">{epubError}</div>
+                  ) : activeEpubChapter ? (
+                    <article className="max-w-2xl mx-auto flex flex-col gap-3.5">
+                      {activeEpubChapter.blocks.map((blk, i) => {
+                        if (blk.tag === 'h1') {
+                          return (
+                            <h1 key={i} className="font-display text-xl font-bold mt-2">
+                              {blk.text}
+                            </h1>
+                          );
+                        }
+                        if (blk.tag === 'h2') {
+                          return (
+                            <h2 key={i} className="font-display text-lg font-semibold mt-2">
+                              {blk.text}
+                            </h2>
+                          );
+                        }
+                        if (blk.tag === 'h3') {
+                          return (
+                            <h3 key={i} className="font-display text-base font-semibold mt-1">
+                              {blk.text}
+                            </h3>
+                          );
+                        }
+                        if (blk.tag === 'blockquote') {
+                          return (
+                            <blockquote
+                              key={i}
+                              className="px-4 py-2.5 rounded-lg border italic opacity-90"
+                              style={{ borderColor: readerPalette.border, fontSize: `${readerFontPx}px` }}
+                            >
+                              {blk.text}
+                            </blockquote>
+                          );
+                        }
+                        return (
+                          <p
+                            key={i}
+                            className="leading-relaxed"
+                            style={{ fontSize: `${readerFontPx}px`, lineHeight: 1.7 }}
+                          >
+                            {blk.text}
+                          </p>
+                        );
+                      })}
+                    </article>
+                  ) : (
+                    <div className="text-xs" style={{ color: readerPalette.muted }}>
+                      No readable text chapters were found in this EPUB archive.
+                    </div>
+                  )}
+                </div>
+                {epubChapters.length > 0 && (
+                  <div
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 border-t shrink-0"
+                    style={{ borderColor: readerPalette.border }}
+                  >
+                    <button
+                      type="button"
+                      disabled={epubChapterIdx <= 0}
+                      onClick={() => setEpubChapterIdx((c) => Math.max(0, c - 1))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-40"
+                      style={{ borderColor: readerPalette.border, color: readerPalette.text }}
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Prev Chapter</span>
+                    </button>
+                    <span className="text-xs font-mono tabular-nums" style={{ color: readerPalette.muted }}>
+                      {epubChapterIdx + 1} / {epubChapters.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={epubChapterIdx >= epubChapters.length - 1}
+                      onClick={() => setEpubChapterIdx((c) => Math.min(epubChapters.length - 1, c + 1))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium disabled:opacity-40"
+                      style={{ borderColor: readerPalette.border, color: readerPalette.text }}
+                    >
+                      <span>Next Chapter</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="p-8 flex flex-col sm:flex-row items-center gap-6 flex-1 overflow-y-auto">
+              {media.coverUrl && (
+                <img
+                  src={media.coverUrl}
+                  alt={media.title || media.filename}
+                  referrerPolicy="no-referrer"
+                  className="w-40 aspect-[2/3] object-cover rounded-xl border shrink-0"
+                  style={{ borderColor: 'var(--mg-border)' }}
+                />
+              )}
+              <div className="flex flex-col gap-2 text-xs">
+                <h4 className="font-display text-lg font-semibold" style={{ color: 'var(--mg-text)' }}>
+                  {media.title || media.filename}
+                </h4>
+                {(media.author || media.artist) && (
+                  <p style={{ color: 'var(--mg-muted)' }}>Author: {media.author || media.artist}</p>
+                )}
+                {media.description && (
+                  <p className="leading-relaxed max-w-xl" style={{ color: 'var(--mg-muted)' }}>
+                    {media.description}
+                  </p>
+                )}
+                <p className="mt-2" style={{ color: 'var(--mg-muted)' }}>
+                  {extLower.toUpperCase()} archives are ready for direct download or opening in OmniGrid / external readers.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // Video Preview Modal
   if (!media.isAudio) {
@@ -786,7 +1221,7 @@ export const MediaPlayerModal: React.FC<{
                 </button>
               </div>
 
-              {/* Volume Control */}
+              {/* Volume & Speed Control */}
               <div className="flex items-center gap-2.5 pt-1">
                 <button
                   type="button"
@@ -824,11 +1259,27 @@ export const MediaPlayerModal: React.FC<{
                 >
                   {muted ? '0%' : `${Math.round(volume * 100)}%`}
                 </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPlaybackRate((prev) =>
+                      prev === 1 ? 1.25 : prev === 1.25 ? 1.5 : prev === 1.5 ? 2 : 1
+                    )
+                  }
+                  title="Cycle playback speed"
+                  className="px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums shrink-0"
+                  style={{
+                    borderColor: playbackRate !== 1 ? 'var(--mg-accent)' : 'var(--mg-border)',
+                    color: playbackRate !== 1 ? 'var(--mg-accent)' : 'var(--mg-muted)',
+                  }}
+                >
+                  {playbackRate}x
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Right Column: Tabbed Tracks, Lyrics & Album Info */}
+          {/* Right Column: Tabbed Tracks, Chapters, Lyrics & Album Info */}
           <div className="md:col-span-7 flex flex-col min-h-[320px] md:min-h-0 md:max-h-[540px]">
             {/* Tab Bar */}
             <div
@@ -847,6 +1298,21 @@ export const MediaPlayerModal: React.FC<{
                 <ListMusic className="w-3.5 h-3.5" />
                 <span>Tracks ({tracks.length})</span>
               </button>
+
+              {chaptersList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('chapters')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+                  style={{
+                    backgroundColor: activeTab === 'chapters' ? 'var(--mg-accent)' : 'transparent',
+                    color: activeTab === 'chapters' ? '#ffffff' : 'var(--mg-muted)',
+                  }}
+                >
+                  <Headphones className="w-3.5 h-3.5" />
+                  <span>Chapters ({chaptersList.length})</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -963,6 +1429,59 @@ export const MediaPlayerModal: React.FC<{
                             <Download className="w-3.5 h-3.5" />
                           </a>
                         </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'chapters' && chaptersList.length > 0 && (
+                <div className="flex flex-col gap-3">
+                  <div
+                    className="flex items-center justify-between text-xs pb-2 border-b"
+                    style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-muted)' }}
+                  >
+                    <span className="font-medium">Audiobook Chapters — click any chapter to jump</span>
+                    <span className="font-mono tabular-nums">{chaptersList.length} chapters</span>
+                  </div>
+                  <div className="divide-y rounded-lg border overflow-hidden" style={{ borderColor: 'var(--mg-border)' }}>
+                    {chaptersList.map((ch) => {
+                      const isCurrentChapter = currentTime >= ch.startTime && currentTime < ch.endTime;
+                      return (
+                        <button
+                          key={ch.index}
+                          type="button"
+                          onClick={() => {
+                            handleSeek(ch.startTime);
+                            const audio = audioRef.current;
+                            if (audio && audio.paused) {
+                              void audio.play().then(() => setIsPlaying(true)).catch(() => {});
+                            }
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors"
+                          style={{
+                            backgroundColor: isCurrentChapter ? 'var(--mg-bg)' : 'transparent',
+                            borderColor: 'var(--mg-border)',
+                          }}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="text-xs font-mono tabular-nums w-6 shrink-0"
+                              style={{ color: isCurrentChapter ? 'var(--mg-accent)' : 'var(--mg-muted)' }}
+                            >
+                              {String(ch.index).padStart(2, '0')}
+                            </span>
+                            <span
+                              className="text-xs font-medium truncate"
+                              style={{ color: isCurrentChapter ? 'var(--mg-accent)' : 'var(--mg-text)' }}
+                            >
+                              {ch.title}
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono tabular-nums shrink-0" style={{ color: 'var(--mg-muted)' }}>
+                            {formatDuration(ch.startTime)}
+                          </span>
+                        </button>
                       );
                     })}
                   </div>

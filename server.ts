@@ -13,6 +13,16 @@ import readline from 'readline';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import * as webpush from 'web-push';
+import { resolveRadioNowPlaying, validateRadioStreamUrl } from './server/radioMetadata';
+import {
+  AUDIOBOOK_EXTS,
+  EBOOK_EXTS,
+  extractEbookCoverToCache,
+  extractEpubChapters,
+  listCbzPages,
+  probeEbookDetails,
+  readCbzPageBuffer,
+} from './server/booksHelper';
 
 const IS_PACKAGED_BINARY = Boolean((process as any).pkg);
 const IS_COMPILED_CJS =
@@ -64,7 +74,7 @@ function resolvePort(): number {
   return Number(process.env.PORT) || 3000;
 }
 
-const BASE_APP_VERSION = 'v2.2';
+const BASE_APP_VERSION = 'v2.3';
 
 function detectPlatformSuffix(): string {
   if (process.platform === 'linux') return 'Linux';
@@ -119,6 +129,7 @@ const WORKSPACE_ROOT = CLI_DATA_DIR
 const YT_DIR = path.join(WORKSPACE_ROOT, 'YouTube');
 const MUSIC_DIR = path.join(WORKSPACE_ROOT, 'Music');
 const GALLERY_DIR = path.join(WORKSPACE_ROOT, 'Gallery');
+const BOOKS_DIR = path.join(WORKSPACE_ROOT, 'Books');
 const TMP_DIR = path.join(WORKSPACE_ROOT, 'tmp');
 const TRASH_DIR = path.join(WORKSPACE_ROOT, 'duplicates_trash');
 const COVERS_DIR = path.join(WORKSPACE_ROOT, 'covers');
@@ -153,7 +164,7 @@ const DEFAULT_YT_THUMB = '/src/assets/images/cover_youtube_sample_1795453949069.
 const DEFAULT_MUSIC_THUMB = '/src/assets/images/cover_music_album_1795453947963.jpg';
 const DEFAULT_GALLERY_THUMB = '/src/assets/images/cover_gallery_sample_1795453948674.jpg';
 
-const AUDIO_EXTS = new Set(['.mp3', '.flac', '.m4a', '.opus', '.ogg', '.wav', '.aac']);
+const AUDIO_EXTS = new Set(['.mp3', '.flac', '.m4a', '.m4b', '.opus', '.ogg', '.wav', '.aac']);
 const MEDIA_EXTS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', ...AUDIO_EXTS]);
 const GALLERY_MEDIA_EXTS = new Set([
   ...MEDIA_EXTS,
@@ -163,6 +174,7 @@ const GALLERY_MEDIA_EXTS = new Set([
   '.webp',
   '.gif',
 ]);
+const ALL_LIBRARY_EXTS = new Set([...MEDIA_EXTS, ...EBOOK_EXTS, ...AUDIOBOOK_EXTS]);
 
 function isWritableDirectoryPath(dirPath: unknown): boolean {
   if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
@@ -190,6 +202,7 @@ function ensureDirs() {
     YT_DIR,
     MUSIC_DIR,
     GALLERY_DIR,
+    BOOKS_DIR,
     TMP_DIR,
     TRASH_DIR,
     COVERS_DIR,
@@ -351,6 +364,7 @@ function getAllowedLibraryRoots(settings?: any): string[] {
     isSafeLibraryBasePath(s?.yt_base_path) || YT_DIR,
     isSafeLibraryBasePath(s?.music_base_path) || MUSIC_DIR,
     isSafeLibraryBasePath(s?.gallery_base_path) || GALLERY_DIR,
+    isSafeLibraryBasePath(s?.books_base_path) || BOOKS_DIR,
   ];
   return Array.from(new Set(candidates.map((p) => path.resolve(p))));
 }
@@ -1004,6 +1018,11 @@ async function seedWorkspace() {
         : isWritableDirectoryPath('/media/Gallery')
         ? '/media/Gallery'
         : GALLERY_DIR,
+      books_base_path: IS_WINDOWS
+        ? path.join(os.homedir(), 'Documents', 'MediaGrabber Books')
+        : isWritableDirectoryPath('/media/Books')
+        ? '/media/Books'
+        : BOOKS_DIR,
       cookies_youtube_path: '',
       cookies_gallery_path: '',
       jellyfin_url: 'http://localhost:8096',
@@ -1045,6 +1064,9 @@ async function seedWorkspace() {
     if (defaultSettings.gallery_base_path === '/media/Gallery' && !isWritableDirectoryPath('/media/Gallery')) {
       defaultSettings.gallery_base_path = GALLERY_DIR;
     }
+    if (defaultSettings.books_base_path === '/media/Books' && !isWritableDirectoryPath('/media/Books')) {
+      defaultSettings.books_base_path = BOOKS_DIR;
+    }
     if (
       defaultSettings.music_base_path === '/opt/navidrome/music/navidrome/music' &&
       !isWritableDirectoryPath('/opt/navidrome/music/navidrome/music')
@@ -1077,6 +1099,10 @@ async function seedWorkspace() {
       }
       if (!String(existing.music_base_path || '').trim()) {
         existing.music_base_path = MUSIC_DIR;
+        mutated = true;
+      }
+      if (!String(existing.books_base_path || '').trim()) {
+        existing.books_base_path = BOOKS_DIR;
         mutated = true;
       }
       if (typeof existing.music_naming_template === 'string' && existing.music_naming_template.includes('{ext}')) {
@@ -2149,6 +2175,13 @@ function buildSignedUrlsForFile(safeFile: string, expMs: number) {
   };
 }
 
+interface ProbedChapterItem {
+  index: number;
+  title: string;
+  startTime: number;
+  endTime: number;
+}
+
 interface ProbedMediaDetails {
   title: string;
   artist: string;
@@ -2169,6 +2202,7 @@ interface ProbedMediaDetails {
   lyricsType: 'lrc' | 'plain' | 'none';
   lyricsLines: ParsedLyricsLine[];
   lyricsRaw: string;
+  chapters?: ProbedChapterItem[];
 }
 
 async function probeMediaDetails(filePath: string): Promise<ProbedMediaDetails> {
@@ -2185,12 +2219,13 @@ async function probeMediaDetails(filePath: string): Promise<ProbedMediaDetails> 
   let videoCodec = '';
   let videoResolution = '';
   let hasEmbeddedPic = false;
+  const chapters: ProbedChapterItem[] = [];
 
   const ffprobeBin = resolveExecutable('ffprobe') || 'ffprobe';
   try {
     const { stdout } = await execFileAsync(
       ffprobeBin,
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', filePath],
       { timeout: 4500 }
     );
     const parsed = JSON.parse(stdout || '{}');
@@ -2204,6 +2239,22 @@ async function probeMediaDetails(filePath: string): Promise<ProbedMediaDetails> 
     if (Number.isFinite(dNum) && dNum > 0) formatDuration = dNum;
     const brNum = Number(parsed?.format?.bit_rate);
     if (Number.isFinite(brNum) && brNum > 0) formatBitrate = Math.round(brNum / 1000);
+
+    const rawChapters: any[] = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
+    for (let i = 0; i < rawChapters.length; i++) {
+      const ch = rawChapters[i];
+      const startTime = Number(ch?.start_time);
+      const endTime = Number(ch?.end_time);
+      const chTitle = String(ch?.tags?.title || '').trim() || `Chapter ${i + 1}`;
+      if (Number.isFinite(startTime)) {
+        chapters.push({
+          index: i + 1,
+          title: chTitle,
+          startTime: Math.max(0, startTime),
+          endTime: Number.isFinite(endTime) ? Math.max(startTime, endTime) : startTime,
+        });
+      }
+    }
 
     const streams: any[] = Array.isArray(parsed?.streams) ? parsed.streams : [];
     for (const st of streams) {
@@ -2313,6 +2364,7 @@ async function probeMediaDetails(filePath: string): Promise<ProbedMediaDetails> 
     lyricsType: parsedLyrics.lyricsType,
     lyricsLines: parsedLyrics.lyricsLines,
     lyricsRaw: parsedLyrics.lyricsRaw,
+    ...(chapters.length > 0 ? { chapters } : {}),
   };
 }
 
@@ -4706,6 +4758,7 @@ async function startServer() {
       yt_naming_template: DEFAULT_YT_NAMING_TEMPLATE,
       music_naming_template: DEFAULT_MUSIC_NAMING_TEMPLATE,
       gallery_naming_template: DEFAULT_GALLERY_NAMING_TEMPLATE,
+      books_base_path: BOOKS_DIR,
       ...s,
     });
   });
@@ -4721,6 +4774,7 @@ async function startServer() {
       ['yt_base_path', 'YouTube Base Path'],
       ['music_base_path', 'Music Base Path'],
       ['gallery_base_path', 'Gallery Base Path'],
+      ['books_base_path', 'Books Base Path'],
     ] as const;
 
     for (const [field, label] of pathFields) {
@@ -5139,6 +5193,7 @@ async function startServer() {
       { name: 'YouTube', dir: isSafeLibraryBasePath(settings?.yt_base_path) || YT_DIR },
       { name: 'Music', dir: isSafeLibraryBasePath(settings?.music_base_path) || MUSIC_DIR },
       { name: 'Gallery', dir: isSafeLibraryBasePath(settings?.gallery_base_path) || GALLERY_DIR },
+      { name: 'Books', dir: isSafeLibraryBasePath(settings?.books_base_path) || BOOKS_DIR },
     ];
     let totalBytes = 0;
     let totalFiles = 0;
@@ -5148,7 +5203,7 @@ async function startServer() {
       if (fs.existsSync(dir)) {
         for (const f of walkFiles(dir)) {
           const ext = path.extname(f).toLowerCase();
-          if (!MEDIA_EXTS.has(ext) && !['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) continue;
+          if (!ALL_LIBRARY_EXTS.has(ext) && !['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) continue;
           try {
             const st = fs.statSync(f);
             if (st.isFile()) {
@@ -5220,6 +5275,7 @@ async function startServer() {
       Video: isSafeLibraryBasePath(settings.yt_base_path) || YT_DIR,
       Music: isSafeLibraryBasePath(settings.music_base_path) || MUSIC_DIR,
       Gallery: isSafeLibraryBasePath(settings.gallery_base_path) || GALLERY_DIR,
+      Books: isSafeLibraryBasePath(settings.books_base_path) || BOOKS_DIR,
     };
 
     const result: Record<string, any> = {};
@@ -5475,6 +5531,7 @@ async function startServer() {
             isSafeLibraryBasePath(settings.yt_base_path) || YT_DIR,
             isSafeLibraryBasePath(settings.music_base_path) || MUSIC_DIR,
             isSafeLibraryBasePath(settings.gallery_base_path) || GALLERY_DIR,
+            isSafeLibraryBasePath(settings.books_base_path) || BOOKS_DIR,
           ]
             .map((d) => path.resolve(d))
             .filter((d) => fs.existsSync(d))
@@ -5600,10 +5657,11 @@ async function startServer() {
     }
 
     const files = walkFiles(targetDir)
-      .filter((f) => MEDIA_EXTS.has(path.extname(f).toLowerCase()) && !f.startsWith(TRASH_DIR) && !f.startsWith(TMP_DIR))
+      .filter((f) => ALL_LIBRARY_EXTS.has(path.extname(f).toLowerCase()) && !f.startsWith(TRASH_DIR) && !f.startsWith(TMP_DIR))
       .sort();
 
     const probeMap = new Map<string, ProbedMediaDetails>();
+    const ebookProbeMap = new Map<string, Awaited<ReturnType<typeof probeEbookDetails>>>();
     const scanSlice = files.slice(0, 120);
     for (let i = 0; i < scanSlice.length; i += 8) {
       const chunk = scanSlice.slice(i, i + 8);
@@ -5613,6 +5671,10 @@ async function startServer() {
             const infoPath = filePath.replace(/\.[^.]+$/, '.info.json');
             const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
             const ext = path.extname(filePath).toLowerCase();
+            if (EBOOK_EXTS.has(ext)) {
+              ebookProbeMap.set(filePath, await probeEbookDetails(filePath));
+              return;
+            }
             const needsProbe =
               !fs.existsSync(infoPath) ||
               !info.title ||
@@ -5632,16 +5694,31 @@ async function startServer() {
       const infoPath = filePath.replace(/\.[^.]+$/, '.info.json');
       const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
       const probed = probeMap.get(filePath);
+      const ebookProbed = ebookProbeMap.get(filePath);
       const base = filePath.replace(/\.[^.]+$/, '');
       const ext = path.extname(filePath).toLowerCase();
       const isAudioFile = AUDIO_EXTS.has(ext);
+      const isEbookFile = EBOOK_EXTS.has(ext);
       const localCover = ['.jpg', '.jpeg', '.png', '.webp'].map((e) => base + e).find((p) => fs.existsSync(p));
       const stat = fs.statSync(filePath);
-      const title = info.title || probed?.title || path.basename(filePath, path.extname(filePath));
-      const artist = info.uploader || info.artist || probed?.artist || probed?.albumArtist || '';
-      const album = info.album || probed?.album || '';
-      const date = info.upload_date || probed?.year || '';
-      const description = info.description || probed?.description || '';
+      const title =
+        info.title ||
+        ebookProbed?.title ||
+        probed?.title ||
+        path.basename(filePath, path.extname(filePath));
+      const artist =
+        info.uploader ||
+        info.artist ||
+        ebookProbed?.author ||
+        probed?.artist ||
+        probed?.albumArtist ||
+        '';
+      const album = info.album || ebookProbed?.publisher || probed?.album || '';
+      const date = info.upload_date || ebookProbed?.year || probed?.year || '';
+      const description = info.description || ebookProbed?.description || probed?.description || '';
+      const hasEmbeddedArt = Boolean(
+        localCover || info.cover_url || probed?.hasCover || isAudioFile || ebookProbed?.hasCover
+      );
       return {
         path: filePath,
         filename: path.basename(filePath),
@@ -5652,11 +5729,11 @@ async function startServer() {
         description,
         extension: ext.slice(1),
         size_bytes: stat.size,
-        has_cover: Boolean(localCover || info.cover_url || probed?.hasCover || isAudioFile),
+        has_cover: hasEmbeddedArt,
         cover_url: localCover
           ? `/api/media-cover?path=${encodeURIComponent(localCover)}&t=${stat.mtimeMs}`
           : info.cover_url ||
-            (isAudioFile
+            (isAudioFile || (isEbookFile && ebookProbed?.hasCover)
               ? `/api/media/artwork?path=${encodeURIComponent(filePath)}&t=${stat.mtimeMs}`
               : DEFAULT_YT_THUMB),
       };
@@ -5707,12 +5784,12 @@ async function startServer() {
     }
 
     const mediaExt = path.extname(safeFile).toLowerCase();
-    const canEmbedTags = ['.mp3', '.flac', '.m4a', '.mp4', '.mkv', '.m4v'].includes(mediaExt);
+    const canEmbedTags = ['.mp3', '.flac', '.m4a', '.m4b', '.mp4', '.mkv', '.m4v'].includes(mediaExt);
     if (canEmbedTags) {
       const ffmpegBin = resolveExecutable('ffmpeg') || 'ffmpeg';
       const tmpOut = `${safeFile}.tmp${mediaExt}`;
       const args: string[] = ['-y', '-v', 'error', '-i', safeFile];
-      if (coverPath && ['.mp3', '.flac', '.m4a'].includes(mediaExt)) {
+      if (coverPath && ['.mp3', '.flac', '.m4a', '.m4b'].includes(mediaExt)) {
         args.push('-i', coverPath, '-map', '0:a', '-map', '1:0', '-c', 'copy', '-disposition:v:0', 'attached_pic');
       } else {
         args.push('-map', '0', '-c', 'copy');
@@ -5727,6 +5804,9 @@ async function startServer() {
       );
       if (mediaExt === '.mp3') {
         args.push('-id3v2_version', '3');
+      }
+      if (mediaExt === '.m4b') {
+        args.push('-f', 'mp4');
       }
       args.push(tmpOut);
 
@@ -5799,6 +5879,7 @@ async function startServer() {
             tags: r.tags || '',
             bitrate: r.bitrate || 0,
             codec: r.codec || '',
+            favicon: typeof r.favicon === 'string' ? r.favicon.trim() : '',
           }));
         return res.json({ stations });
       }
@@ -5816,6 +5897,7 @@ async function startServer() {
         tags: 'ambient,space,drone',
         bitrate: 128,
         codec: 'MP3',
+        favicon: 'https://somafm.com/img3/dronezone-400.jpg',
       },
       {
         id: 'fb-2',
@@ -5826,6 +5908,7 @@ async function startServer() {
         tags: 'electronic,techno,cyber',
         bitrate: 128,
         codec: 'MP3',
+        favicon: 'https://somafm.com/img3/defcon-400.jpg',
       },
       {
         id: 'fb-3',
@@ -5836,6 +5919,7 @@ async function startServer() {
         tags: 'mellow,indie,acoustic',
         bitrate: 192,
         codec: 'MP3',
+        favicon: 'https://radioparadise.com/favicon-192x192.png',
       },
     ];
     const qLower = query.toLowerCase();
@@ -5852,6 +5936,7 @@ async function startServer() {
     const url = String(req.body?.url || '').trim();
     const name = String(req.body?.name || '').trim();
     const homepage = String(req.body?.homepage || '').trim();
+    const favicon = String(req.body?.favicon || '').trim();
     if (!url) return res.status(400).json({ error: 'Stream URL is required' });
 
     const stations = readJson<any[]>(RADIOS_FILE, []);
@@ -5873,6 +5958,9 @@ async function startServer() {
       homepage,
       country: req.body?.country || '',
       tags: req.body?.tags || '',
+      bitrate: Number(req.body?.bitrate) || 0,
+      codec: req.body?.codec || '',
+      favicon,
     };
     stations.push(newStation);
     writeJson(RADIOS_FILE, stations);
@@ -5886,6 +5974,38 @@ async function startServer() {
     const filtered = stations.filter((s) => (id ? s.id !== id : s.url !== url));
     writeJson(RADIOS_FILE, filtered);
     res.json({ status: 'success', message: 'Station removed.' });
+  });
+
+  app.get('/api/radio/now-playing', async (req, res) => {
+    const active = getActiveUser();
+    if (!active && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).json({ error: 'Sign in or valid API key required.' });
+    }
+    const stationId = String(req.query.station_id || '').trim();
+    const stations = readJson<any[]>(RADIOS_FILE, []);
+    const matchedStation = stationId ? stations.find((s) => s.id === stationId) : null;
+
+    const rawUrl = String(req.query.url || matchedStation?.url || '').trim();
+    const parsedUrl = validateRadioStreamUrl(rawUrl);
+    if (!parsedUrl) {
+      return res.status(400).json({ error: 'Valid http:// or https:// radio stream URL is required.' });
+    }
+
+    const stationName = String(req.query.name || matchedStation?.name || '').trim();
+    const favicon = String(req.query.favicon || matchedStation?.favicon || '').trim();
+    const bypassCache = req.query.refresh === '1';
+
+    try {
+      const result = await resolveRadioNowPlaying({
+        url: parsedUrl.toString(),
+        name: stationName,
+        favicon,
+        bypassCache,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(502).json({ error: err?.message || 'Failed to read stream metadata.' });
+    }
   });
 
   // ---- Server Manager Utilities ----
@@ -6344,6 +6464,211 @@ async function startServer() {
     const result = retryJobById(req.params.jobId);
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     res.json({ status: 'retried', new_job_id: result.new_job_id });
+  });
+
+  // ---- OmniGrid 3.0 Companion Bridge API (Movies/TV, Music, Live Radio, E-Books/Audiobooks) ----
+  app.get('/api/omnigrid/verify', (req, res) => {
+    const auth = authenticateApiToken(req, 'read');
+    if (!auth.ok) {
+      return res.status(auth.status).json({ ok: false, error: auth.error });
+    }
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const scope = String(auth.token.scope || 'read');
+    res.json({
+      ok: true,
+      service: 'OmniGridBridge',
+      engine: 'MediaGrabber',
+      version: CURRENT_APP_VERSION,
+      base_version: BASE_APP_VERSION,
+      token_name: auth.token.name,
+      scope,
+      can_download: scope === 'download' || scope === 'admin',
+      capabilities: ['cinema', 'music', 'radio_icy', 'ebooks', 'comics', 'audiobooks'],
+      libraries: {
+        youtube: isSafeLibraryBasePath(settings?.yt_base_path) || YT_DIR,
+        music: isSafeLibraryBasePath(settings?.music_base_path) || MUSIC_DIR,
+        gallery: isSafeLibraryBasePath(settings?.gallery_base_path) || GALLERY_DIR,
+        books: isSafeLibraryBasePath(settings?.books_base_path) || BOOKS_DIR,
+      },
+    });
+  });
+
+  app.get('/api/omnigrid/catalog', async (req, res) => {
+    const auth = authenticateApiToken(req, 'read');
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const filterLib = String(req.query.library || 'all').toLowerCase();
+    const maxPerCat = Math.max(10, Math.min(1000, Number(req.query.limit) || 250));
+    const expMs = Date.now() + 2 * 3600_000;
+
+    const ytRoot = isSafeLibraryBasePath(settings?.yt_base_path) || YT_DIR;
+    const musicRoot = isSafeLibraryBasePath(settings?.music_base_path) || MUSIC_DIR;
+    const booksRoot = isSafeLibraryBasePath(settings?.books_base_path) || BOOKS_DIR;
+
+    const scanCategory = async (
+      rootDir: string,
+      extFilter: Set<string>,
+      kind: 'cinema' | 'music' | 'audiobook' | 'book'
+    ) => {
+      if (!fs.existsSync(rootDir)) return [];
+      const files = walkFiles(rootDir)
+        .filter(
+          (f) =>
+            extFilter.has(path.extname(f).toLowerCase()) &&
+            !f.startsWith(TRASH_DIR) &&
+            !f.startsWith(TMP_DIR) &&
+            !isUnmergedFragmentFile(path.basename(f))
+        )
+        .sort()
+        .slice(0, maxPerCat);
+
+      const results = [];
+      for (const filePath of files) {
+        try {
+          const st = fs.statSync(filePath);
+          if (!st.isFile()) continue;
+          const ext = path.extname(filePath).toLowerCase();
+          const stem = filePath.replace(/\.[^.]+$/, '');
+          const infoPath = `${stem}.info.json`;
+          const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+          const urls = buildSignedUrlsForFile(filePath, expMs);
+          const localCover = ['.jpg', '.jpeg', '.png', '.webp'].map((e) => stem + e).find((p) => fs.existsSync(p));
+          const ebookMeta = EBOOK_EXTS.has(ext) ? await probeEbookDetails(filePath) : null;
+          const sig = signDownloadToken(filePath, expMs);
+          results.push({
+            id: crypto.createHash('sha1').update(filePath).digest('hex').slice(0, 16),
+            kind,
+            filename: path.basename(filePath),
+            extension: ext.slice(1),
+            relativePath: path.relative(rootDir, filePath),
+            sizeBytes: st.size,
+            modifiedAt: st.mtime.toISOString(),
+            title:
+              info.title ||
+              info.track ||
+              ebookMeta?.title ||
+              path.basename(filePath, ext),
+            artist: info.artist || info.uploader || ebookMeta?.author || '',
+            album: info.album || ebookMeta?.publisher || '',
+            year: String(info.upload_date || info.release_date || ebookMeta?.year || ''),
+            description: info.description || ebookMeta?.description || '',
+            streamUrl: urls.inlineUrl,
+            downloadUrl: urls.downloadUrl,
+            artworkUrl: localCover
+              ? `${urls.artworkUrl}&t=${st.mtimeMs}`
+              : info.cover_url || `${urls.artworkUrl}&t=${st.mtimeMs}`,
+            ...(ext === '.epub'
+              ? { chaptersUrl: `/api/books/epub/chapters?path=${encodeURIComponent(filePath)}&exp=${expMs}&sig=${sig}` }
+              : {}),
+            ...(ext === '.cbz'
+              ? { pagesUrl: `/api/books/cbz/pages?path=${encodeURIComponent(filePath)}&exp=${expMs}&sig=${sig}` }
+              : {}),
+          });
+        } catch {
+          // ignore unreadable item
+        }
+      }
+      return results;
+    };
+
+    const videoExts = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v']);
+    const musicAudioExts = new Set([...AUDIO_EXTS]);
+    musicAudioExts.delete('.m4b');
+
+    const include = (name: string) => filterLib === 'all' || filterLib === name;
+    const [cinema, music, audiobooks, books] = await Promise.all([
+      include('cinema') ? scanCategory(ytRoot, videoExts, 'cinema') : Promise.resolve([]),
+      include('music') ? scanCategory(musicRoot, musicAudioExts, 'music') : Promise.resolve([]),
+      include('audiobooks') || include('books')
+        ? scanCategory(booksRoot, AUDIOBOOK_EXTS, 'audiobook')
+        : Promise.resolve([]),
+      include('books') ? scanCategory(booksRoot, EBOOK_EXTS, 'book') : Promise.resolve([]),
+    ]);
+
+    const radio = include('radio') ? readJson<any[]>(RADIOS_FILE, []) : [];
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      version: CURRENT_APP_VERSION,
+      expiresAt: new Date(expMs).toISOString(),
+      counts: {
+        cinema: cinema.length,
+        music: music.length,
+        audiobooks: audiobooks.length,
+        books: books.length,
+        radio: radio.length,
+      },
+      cinema,
+      music,
+      audiobooks,
+      books,
+      radio,
+    });
+  });
+
+  app.get('/api/omnigrid/radio/now-playing', async (req, res) => {
+    const auth = authenticateApiToken(req, 'read');
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
+    const stationId = String(req.query.station_id || '').trim();
+    const stations = readJson<any[]>(RADIOS_FILE, []);
+    const matchedStation = stationId ? stations.find((s) => s.id === stationId) : null;
+    const rawUrl = String(req.query.url || matchedStation?.url || '').trim();
+    const parsedUrl = validateRadioStreamUrl(rawUrl);
+    if (!parsedUrl) {
+      return res.status(400).json({ error: 'Valid http:// or https:// stream URL or station_id required.' });
+    }
+    try {
+      const result = await resolveRadioNowPlaying({
+        url: parsedUrl.toString(),
+        name: String(req.query.name || matchedStation?.name || '').trim(),
+        favicon: String(req.query.favicon || matchedStation?.favicon || '').trim(),
+        bypassCache: req.query.refresh === '1',
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(502).json({ error: err?.message || 'Failed to read stream metadata.' });
+    }
+  });
+
+  app.post('/api/omnigrid/grab', (req, res) => {
+    const auth = authenticateApiToken(req, 'download');
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
+    const rawInputs: string[] = [];
+    if (Array.isArray(req.body?.urls)) {
+      for (const u of req.body.urls) {
+        const s = String(u || '').trim();
+        if (s) rawInputs.push(s);
+      }
+    }
+    if (typeof req.body?.url === 'string') {
+      for (const line of req.body.url.split(/[\r\n]+/)) {
+        const s = line.trim();
+        if (s) rawInputs.push(s);
+      }
+    }
+    const validUrls = rawInputs.filter((u) => {
+      try {
+        const parsed = new URL(u);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    });
+    if (validUrls.length === 0) {
+      return res.status(400).json({ error: 'Provide at least one valid http:// or https:// media URL.' });
+    }
+    req.body = {
+      urls: validUrls,
+      mode: req.body?.mode === 'audio' ? 'audio' : 'video',
+      options: req.body?.options,
+    };
+    return handleGrabRequest(req, res);
   });
   const versionCacheByChannel: Record<'nightly' | 'stable', { data: any; ts: number }> = {
     nightly: { data: null, ts: 0 },
@@ -7037,11 +7362,16 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       '.mov': 'video/quicktime',
       '.mp3': 'audio/mpeg',
       '.m4a': 'audio/mp4',
+      '.m4b': 'audio/mp4',
       '.aac': 'audio/aac',
       '.flac': 'audio/flac',
       '.ogg': 'audio/ogg',
       '.opus': 'audio/ogg',
       '.wav': 'audio/wav',
+      '.pdf': 'application/pdf',
+      '.epub': 'application/epub+zip',
+      '.cbz': 'application/vnd.comicbook+zip',
+      '.cbr': 'application/vnd.comicbook-rar',
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',
       '.png': 'image/png',
@@ -7091,7 +7421,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       return res.status(403).end();
     }
     const tokenOk = Boolean(sig && verifyDownloadToken(safeFile, expMs, sig));
-    if (!active && !tokenOk) {
+    if (!active && !tokenOk && !authenticateApiToken(req, 'read').ok) {
       return res.status(401).end();
     }
     if (!fs.existsSync(safeFile) || !fs.statSync(safeFile).isFile()) {
@@ -7119,6 +7449,14 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       return res.sendFile(cachedArt);
     }
 
+    if (ext === '.epub' || ext === '.cbz') {
+      const extracted = await extractEbookCoverToCache(safeFile, cachedArt);
+      if (extracted) {
+        return res.sendFile(cachedArt);
+      }
+      return res.status(404).end();
+    }
+
     const ffmpegBin = resolveExecutable('ffmpeg') || 'ffmpeg';
     try {
       await execFileAsync(
@@ -7140,6 +7478,76 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
 
     return res.status(404).end();
+  });
+
+  // ---- Built-in E-Book (EPUB) & Comic (CBZ) Reader Endpoints ----
+  app.get('/api/books/epub/chapters', async (req, res) => {
+    const rawPath = String(req.query.path || '');
+    const expMs = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '');
+    const active = getActiveUser();
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeFile = safePathWithinLibraries(rawPath, settings);
+    if (!safeFile) return res.status(403).json({ error: 'Forbidden path.' });
+    const tokenOk = Boolean(sig && verifyDownloadToken(safeFile, expMs, sig));
+    if (!active && !tokenOk && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+    if (!fs.existsSync(safeFile) || path.extname(safeFile).toLowerCase() !== '.epub') {
+      return res.status(404).json({ error: 'EPUB file not found.' });
+    }
+    try {
+      const chapters = await extractEpubChapters(safeFile);
+      return res.json({ chapters });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to parse EPUB chapters.' });
+    }
+  });
+
+  app.get('/api/books/cbz/pages', async (req, res) => {
+    const rawPath = String(req.query.path || '');
+    const expMs = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '');
+    const active = getActiveUser();
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeFile = safePathWithinLibraries(rawPath, settings);
+    if (!safeFile) return res.status(403).json({ error: 'Forbidden path.' });
+    const tokenOk = Boolean(sig && verifyDownloadToken(safeFile, expMs, sig));
+    if (!active && !tokenOk && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).json({ error: 'Sign in required.' });
+    }
+    if (!fs.existsSync(safeFile) || path.extname(safeFile).toLowerCase() !== '.cbz') {
+      return res.status(404).json({ error: 'CBZ comic archive not found.' });
+    }
+    try {
+      const pages = await listCbzPages(safeFile);
+      return res.json({ pages });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to read CBZ pages.' });
+    }
+  });
+
+  app.get('/api/books/cbz/page', async (req, res) => {
+    const rawPath = String(req.query.path || '');
+    const expMs = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '');
+    const pageIndex = Math.max(0, parseInt(String(req.query.page || '0'), 10) || 0);
+    const active = getActiveUser();
+    const settings = readJson<any>(SETTINGS_FILE, {});
+    const safeFile = safePathWithinLibraries(rawPath, settings);
+    if (!safeFile) return res.status(403).end();
+    const tokenOk = Boolean(sig && verifyDownloadToken(safeFile, expMs, sig));
+    if (!active && !tokenOk && !authenticateApiToken(req, 'read').ok) {
+      return res.status(401).end();
+    }
+    if (!fs.existsSync(safeFile) || path.extname(safeFile).toLowerCase() !== '.cbz') {
+      return res.status(404).end();
+    }
+    const rendered = await readCbzPageBuffer(safeFile, pageIndex);
+    if (!rendered) return res.status(404).end();
+    res.setHeader('Content-Type', rendered.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.send(rendered.buffer);
   });
 
   app.post('/api/media/player-context', async (req, res) => {
@@ -7172,13 +7580,48 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
 
     const ext = path.extname(safeFile).toLowerCase();
+    const expMs = Date.now() + 3600_000;
+    const primaryUrls = buildSignedUrlsForFile(safeFile, expMs);
+    const primaryStat = fs.statSync(safeFile);
+
+    if (EBOOK_EXTS.has(ext)) {
+      const infoPath = safeFile.replace(/\.[^.]+$/, '.info.json');
+      const info = fs.existsSync(infoPath) ? readJson<any>(infoPath, {}) : {};
+      const ebookMeta = await probeEbookDetails(safeFile);
+      const isComic = ext === '.cbz' || ext === '.cbr';
+      const stem = safeFile.replace(/\.[^.]+$/, '');
+      const localCover = ['.jpg', '.jpeg', '.png', '.webp'].map((e) => stem + e).find((p) => fs.existsSync(p));
+      const coverUrl = localCover
+        ? `/api/media-cover?path=${encodeURIComponent(localCover)}&t=${primaryStat.mtimeMs}`
+        : info.cover_url || (ebookMeta.hasCover ? `${primaryUrls.artworkUrl}&t=${primaryStat.mtimeMs}` : fallbackThumb || undefined);
+
+      return res.json({
+        inlineUrl: primaryUrls.inlineUrl,
+        downloadUrl: primaryUrls.downloadUrl,
+        filename: path.basename(safeFile),
+        size_bytes: primaryStat.size,
+        isAudio: false,
+        mediaType: isComic ? 'comic' : 'ebook',
+        extension: ext.slice(1),
+        title: info.title || ebookMeta.title || fallbackTitle || path.basename(safeFile, ext),
+        author: info.artist || info.uploader || ebookMeta.author || '',
+        artist: info.artist || info.uploader || ebookMeta.author || '',
+        album: info.album || ebookMeta.publisher || '',
+        publisher: ebookMeta.publisher || '',
+        language: ebookMeta.language || '',
+        year: info.upload_date || ebookMeta.year || '',
+        description: info.description || ebookMeta.description || '',
+        coverUrl,
+        folderPath: safeFile,
+        pageCount: ebookMeta.pageCount,
+        codec: ext.slice(1).toUpperCase(),
+      });
+    }
+
     const isAudio =
       AUDIO_EXTS.has(ext) ||
       (jobRecord?.mode === 'audio' && !['.mp4', '.mkv', '.webm', '.mov', '.m4v'].includes(ext));
 
-    const expMs = Date.now() + 3600_000;
-    const primaryUrls = buildSignedUrlsForFile(safeFile, expMs);
-    const primaryStat = fs.statSync(safeFile);
     const primaryMeta = await probeMediaDetails(safeFile);
     const primarySourceUrl = primaryMeta.sourceUrl || jobRecord?.url || fallbackUrl || '';
 
@@ -7189,6 +7632,8 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         filename: path.basename(safeFile),
         size_bytes: primaryStat.size,
         isAudio: false,
+        mediaType: 'video',
+        extension: ext.slice(1),
         title: primaryMeta.title || fallbackTitle || path.basename(safeFile),
         artist: primaryMeta.artist || jobRecord?.uploader || '',
         album: primaryMeta.album || '',
@@ -7367,12 +7812,18 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         ? buildSignedAlbumZipUrl(albumDir, albumTitle, expMs)
         : null;
 
+    const isAudiobook =
+      AUDIOBOOK_EXTS.has(ext) ||
+      Boolean(primaryMeta.chapters && primaryMeta.chapters.length > 0 && ext === '.m4b');
+
     return res.json({
       inlineUrl: activeTrack.inlineUrl,
       downloadUrl: activeTrack.downloadUrl,
       filename: activeTrack.filename,
       size_bytes: activeTrack.size_bytes,
       isAudio: true,
+      mediaType: isAudiobook ? 'audiobook' : 'audio',
+      extension: ext.slice(1),
       title: activeTrack.title,
       artist: activeTrack.artist,
       album: albumTitle,
@@ -7387,6 +7838,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       totalDuration: totalDuration > 0 ? totalDuration : null,
       bitrate: activeTrack.bitrate,
       codec: activeTrack.codec,
+      chapters: primaryMeta.chapters,
       activeIndex,
       tracks,
       ...(albumZipMeta
@@ -8366,6 +8818,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       '.env.example',
       '.gitignore',
       '.github',
+      'server',
       'src',
       'public',
       'deploy',

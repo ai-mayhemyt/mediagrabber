@@ -28,6 +28,8 @@ import {
   History,
   MonitorSmartphone,
   ShieldOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   ArchiveEntry,
@@ -36,6 +38,7 @@ import {
   MediaFileItem,
   MediaPreviewItem,
   NetwatchStatus,
+  RadioNowPlaying,
   RadioStation,
   SavedSession,
   StatsOverview,
@@ -122,6 +125,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     youtube?: string;
     music?: string;
     gallery?: string;
+    books?: string;
   }>({});
   const [editorFolder, setEditorFolder] = useState('/tmp/mediagrabber-workspace');
   const [mediaFiles, setMediaFiles] = useState<MediaFileItem[]>([]);
@@ -142,6 +146,12 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [manualRadioUrl, setManualRadioUrl] = useState('');
   const [manualRadioName, setManualRadioName] = useState('');
   const [playingUrl, setPlayingUrl] = useState<string | null>(null);
+  const [activeRadioStation, setActiveRadioStation] = useState<RadioStation | null>(null);
+  const [nowPlaying, setNowPlaying] = useState<RadioNowPlaying | null>(null);
+  const [loadingNowPlaying, setLoadingNowPlaying] = useState(false);
+  const [radioVolume, setRadioVolume] = useState(0.9);
+  const [radioMuted, setRadioMuted] = useState(false);
+  const [radioCoverBroken, setRadioCoverBroken] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Users, Sessions & Login History
@@ -467,6 +477,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             youtube: s.yt_base_path || '',
             music: s.music_base_path || '',
             gallery: s.gallery_base_path || '',
+            books: s.books_base_path || '',
           });
         }
         if (s?.yt_base_path) {
@@ -496,10 +507,91 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   }, [activeTab]);
 
   useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = radioMuted ? 0 : radioVolume;
+      audioRef.current.muted = radioMuted;
+    }
+  }, [radioVolume, radioMuted]);
+
+  const fetchRadioNowPlaying = async (station: RadioStation) => {
+    setLoadingNowPlaying(true);
+    try {
+      const qs = new URLSearchParams({ url: station.url });
+      if (station.name) qs.set('stationName', station.name);
+      if (station.favicon) qs.set('favicon', station.favicon);
+      const res = await fetch(`/api/radio/now-playing?${qs.toString()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as RadioNowPlaying;
+        setNowPlaying(data);
+        setRadioCoverBroken(false);
+      }
+    } catch {
+      // ignore transient metadata probe errors
+    } finally {
+      setLoadingNowPlaying(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!playingUrl || !activeRadioStation) return;
+    void fetchRadioNowPlaying(activeRadioStation);
+    const id = window.setInterval(() => {
+      void fetchRadioNowPlaying(activeRadioStation);
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [playingUrl, activeRadioStation?.url]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!playingUrl || !activeRadioStation) {
+      ms.playbackState = 'none';
+      return;
+    }
+    const rawArt = nowPlaying?.artworkUrl || nowPlaying?.stationFavicon || activeRadioStation.favicon || '';
+    let absArt = '';
+    if (rawArt) {
+      try {
+        absArt = new URL(rawArt, window.location.origin).toString();
+      } catch {
+        absArt = '';
+      }
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: nowPlaying?.trackTitle || nowPlaying?.streamTitle || activeRadioStation.name,
+        artist: nowPlaying?.artist || activeRadioStation.name,
+        album: nowPlaying?.stationName || activeRadioStation.country || 'Live Radio Stream',
+        artwork: absArt ? [{ src: absArt, sizes: '512x512', type: 'image/jpeg' }] : [],
+      });
+    }
+    ms.playbackState = 'playing';
+    ms.setActionHandler('stop', () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setPlayingUrl(null);
+      setActiveRadioStation(null);
+      setNowPlaying(null);
+    });
+    ms.setActionHandler('pause', () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setPlayingUrl(null);
+      setActiveRadioStation(null);
+      setNowPlaying(null);
+    });
+  }, [playingUrl, activeRadioStation, nowPlaying]);
+
+  useEffect(() => {
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
+      }
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'none';
       }
     };
   }, []);
@@ -611,7 +703,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     }
   };
 
-  const handleAddRadio = async (station: { url: string; name: string; homepage?: string; country?: string; tags?: string }) => {
+  const handleAddRadio = async (station: {
+    url: string;
+    name: string;
+    homepage?: string;
+    country?: string;
+    tags?: string;
+    favicon?: string;
+  }) => {
     try {
       const res = await fetch('/api/radio/add', {
         method: 'POST',
@@ -642,22 +741,37 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     void checkRadioStatus();
   };
 
-  const toggleAudioPreview = (url: string) => {
-    if (playingUrl === url && audioRef.current) {
+  const stopRadioPreview = () => {
+    if (audioRef.current) {
       audioRef.current.pause();
-      setPlayingUrl(null);
+    }
+    setPlayingUrl(null);
+    setActiveRadioStation(null);
+    setNowPlaying(null);
+  };
+
+  const toggleAudioPreview = (station: RadioStation) => {
+    if (playingUrl === station.url && audioRef.current) {
+      stopRadioPreview();
       return;
     }
     if (audioRef.current) {
       audioRef.current.pause();
     }
-    const audio = new Audio(url);
+    const audio = new Audio(station.url);
+    audio.volume = radioMuted ? 0 : radioVolume;
+    audio.muted = radioMuted;
     audioRef.current = audio;
+    setActiveRadioStation(station);
+    setNowPlaying(null);
+    setRadioCoverBroken(false);
+    setPlayingUrl(station.url);
     audio.play().catch(() => {
       onNotify('error', 'Stream format not directly playable in browser preview.');
       setPlayingUrl(null);
+      setActiveRadioStation(null);
+      setNowPlaying(null);
     });
-    setPlayingUrl(url);
   };
 
   const handleAddUser = async (e: React.FormEvent) => {
@@ -1135,13 +1249,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 {autoDedupSummary ? ` · ${autoDedupSummary}` : ''}
               </span>
             </div>
-            {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery) && (
+            {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery || libraryPaths.books) && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span style={{ color: 'var(--mg-muted)' }}>Libraries:</span>
                 {[
                   { label: 'YouTube', path: libraryPaths.youtube },
                   { label: 'Music', path: libraryPaths.music },
                   { label: 'Gallery', path: libraryPaths.gallery },
+                  { label: 'Books', path: libraryPaths.books },
                 ]
                   .filter((p) => p.path)
                   .map((preset) => {
@@ -1255,13 +1370,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             </p>
           </div>
 
-          {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery) && (
+          {(libraryPaths.youtube || libraryPaths.music || libraryPaths.gallery || libraryPaths.books) && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span style={{ color: 'var(--mg-muted)' }}>Quick Folders:</span>
               {[
                 { label: 'YouTube', path: libraryPaths.youtube },
                 { label: 'Music', path: libraryPaths.music },
                 { label: 'Gallery', path: libraryPaths.gallery },
+                { label: 'Books', path: libraryPaths.books },
               ]
                 .filter((p) => p.path)
                 .map((preset) => {
@@ -1536,6 +1652,97 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             </button>
           </form>
 
+          {activeRadioStation && playingUrl && (
+            <div
+              className="p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              style={{
+                backgroundColor: 'var(--mg-bg)',
+                borderColor: 'var(--mg-accent)',
+              }}
+            >
+              <div className="flex items-center gap-4 min-w-0 flex-1">
+                <div
+                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-lg border overflow-hidden shrink-0 flex items-center justify-center"
+                  style={{ backgroundColor: 'var(--mg-card)', borderColor: 'var(--mg-border)' }}
+                >
+                  {(nowPlaying?.artworkUrl || nowPlaying?.stationFavicon || activeRadioStation.favicon) && !radioCoverBroken ? (
+                    <img
+                      src={nowPlaying?.artworkUrl || nowPlaying?.stationFavicon || activeRadioStation.favicon}
+                      alt={nowPlaying?.trackTitle || activeRadioStation.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setRadioCoverBroken(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Radio className="w-8 h-8" style={{ color: 'var(--mg-accent)' }} />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-mono uppercase tracking-wider" style={{ color: 'var(--mg-accent)' }}>
+                    Live Radio Deck {nowPlaying?.icySupported ? '· ICY Track Sync' : '· Live Stream'}
+                  </div>
+                  <div className="font-display text-base sm:text-lg font-semibold truncate mt-0.5" style={{ color: 'var(--mg-text)' }}>
+                    {nowPlaying?.trackTitle || nowPlaying?.streamTitle || activeRadioStation.name}
+                  </div>
+                  <div className="text-xs truncate mt-0.5" style={{ color: 'var(--mg-muted)' }}>
+                    {nowPlaying?.artist
+                      ? `${nowPlaying.artist} · ${activeRadioStation.name}`
+                      : activeRadioStation.name}
+                    {(nowPlaying?.genre || activeRadioStation.country) &&
+                      ` · ${nowPlaying?.genre || activeRadioStation.country}`}
+                    {(nowPlaying?.bitrate || activeRadioStation.bitrate)
+                      ? ` · ${nowPlaying?.bitrate || activeRadioStation.bitrate} kbps`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRadioMuted((m) => !m)}
+                  aria-label={radioMuted ? 'Unmute radio' : 'Mute radio'}
+                  className="p-2 rounded-lg border"
+                  style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)', backgroundColor: 'var(--mg-card)' }}
+                >
+                  {radioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={radioMuted ? 0 : radioVolume}
+                  onChange={(e) => {
+                    setRadioMuted(false);
+                    setRadioVolume(Number(e.target.value));
+                  }}
+                  aria-label="Radio volume"
+                  className="w-20 accent-[var(--mg-accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={loadingNowPlaying}
+                  onClick={() => void fetchRadioNowPlaying(activeRadioStation)}
+                  title="Refresh ICY track metadata & cover art"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                  style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)', backgroundColor: 'var(--mg-card)' }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingNowPlaying ? 'animate-spin' : ''}`} />
+                  <span>Sync Track</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={stopRadioPreview}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-red-600 hover:bg-red-500 whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Stop</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="divide-y rounded-lg border max-h-80 overflow-y-auto" style={{ borderColor: 'var(--mg-border)' }}>
             {radioResults.length === 0 ? (
               <div className="p-8 text-center text-xs" style={{ color: 'var(--mg-muted)' }}>
@@ -1548,37 +1755,63 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                   <div
                     key={st.id}
                     className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3"
-                    style={{ borderColor: 'var(--mg-border)' }}
+                    style={{
+                      borderColor: 'var(--mg-border)',
+                      backgroundColor: isPlaying ? 'var(--mg-bg)' : 'transparent',
+                    }}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium truncate" style={{ color: 'var(--mg-text)' }}>
-                        {st.name}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs mt-0.5" style={{ color: 'var(--mg-muted)' }}>
-                        {st.country && <span>{st.country}</span>}
-                        {st.codec && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono">{st.codec}</span>
-                          </>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className="w-9 h-9 rounded-md border overflow-hidden shrink-0 flex items-center justify-center"
+                        style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}
+                      >
+                        {st.favicon ? (
+                          <img
+                            src={st.favicon}
+                            alt={st.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                          />
+                        ) : (
+                          <Radio className="w-4 h-4" style={{ color: 'var(--mg-muted)' }} />
                         )}
-                        {st.bitrate ? (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">{st.bitrate} kbps</span>
-                          </>
-                        ) : null}
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate max-w-xs font-mono">{st.url}</span>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium truncate" style={{ color: 'var(--mg-text)' }}>
+                          {st.name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs mt-0.5" style={{ color: 'var(--mg-muted)' }}>
+                          {st.country && <span>{st.country}</span>}
+                          {st.codec && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">{st.codec}</span>
+                            </>
+                          )}
+                          {st.bitrate ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">{st.bitrate} kbps</span>
+                            </>
+                          ) : null}
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate max-w-xs font-mono">{st.url}</span>
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => toggleAudioPreview(st.url)}
+                        onClick={() => toggleAudioPreview(st)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap shrink-0"
-                        style={{ borderColor: 'var(--mg-border)', color: 'var(--mg-text)' }}
+                        style={{
+                          borderColor: isPlaying ? 'var(--mg-accent)' : 'var(--mg-border)',
+                          color: isPlaying ? 'var(--mg-accent)' : 'var(--mg-text)',
+                        }}
                       >
                         {isPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                         <span>{isPlaying ? 'Stop' : 'Preview'}</span>
@@ -2274,7 +2507,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
                   href="/api/server/export-bundle?format=zip"
-                  download="mediagrabber-v2.2.zip"
+                  download="mediagrabber-v2.3.zip"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: 'var(--mg-bg)',
@@ -2377,13 +2610,13 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
                   Current Build ({versionInfo?.channel === 'nightly' ? 'Nightly' : 'Release'}{versionInfo?.platform ? ` · ${versionInfo.platform}` : ''}{versionInfo?.is_binary ? ' · Standalone Binary' : ''})
                 </div>
-                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.current || 'v2.2'}</div>
+                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.current || 'v2.3'}</div>
               </div>
               <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}>
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>
                   Latest {(versionInfo?.selected_channel ?? 'stable') === 'stable' ? 'Full Release' : 'Nightly Pre-Release'}
                 </div>
-                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.latest || 'v2.2'}</div>
+                <div className="font-mono text-sm font-semibold mt-1">{versionInfo?.latest || 'v2.3'}</div>
               </div>
               <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--mg-bg)', borderColor: 'var(--mg-border)' }}>
                 <div className="text-xs" style={{ color: 'var(--mg-muted)' }}>Last Checked</div>

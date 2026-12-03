@@ -2,14 +2,14 @@
 
 <img src="public/logo.png" alt="MediaGrabber" width="360" />
 
-# MediaGrabber (`v2.2`)
+# MediaGrabber (`v2.3`)
 
-**Self-Hosted Media Ingestion, Download Queue Console, Metadata Editor & Jellyfin Companion Service**
+**Self-Hosted Media Ingestion, Live Radio Studio, E-Books/Comics/Audiobooks Reader & OmniGrid 3.0 Companion Bridge**
 
-Download, transcode, deduplicate, preview, and organize media from **YouTube**, **YouTube Music**, **Spotify**, **Instagram**, **TikTok**, and other `yt-dlp` / `gallery-dl` sources with real-time SSE log streaming, automated scheduled SHA-256 duplicate cleanup, custom per-site naming templates, bandwidth throttling (`--limit-rate`), YouTube RSS Auto-Grab, per-grab Subtitle/SponsorBlock controls, keyboard shortcuts, in-UI `cookies.txt` management, pre-flight dependency updates, scoped API keys, Navidrome radio sync, and native Jellyfin integration across **Linux**, **Windows 11**, and **Windows 10**.
+Download, transcode, deduplicate, preview, and organize **YouTube**, **YouTube Music**, **Spotify**, **Instagram**, **TikTok**, **Live Radio (ICY track metadata & dynamic cover art)**, and **E-Books / Comics / Audiobooks** (`.epub`, `.cbz`, `.cbr`, `.pdf`, `.m4b`) alongside real-time SSE log streaming, automated SHA-256 duplicate cleanup, scoped **OmniGrid 3.0 Companion Bridge** APIs, Navidrome radio sync, and native Jellyfin integration across **Linux**, **Windows 11**, and **Windows 10**.
 
-![Version](https://img.shields.io/badge/Version-v2.2-5b7cfa?style=flat-square)
-![npm](https://img.shields.io/badge/npm-mediagrabber%402.2.0-cb3837?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v2.3-5b7cfa?style=flat-square)
+![npm](https://img.shields.io/badge/npm-mediagrabber%402.3.0-cb3837?style=flat-square)
 ![Snap](https://img.shields.io/badge/Snap%20Store-mediagrabber-82bea0?style=flat-square)
 ![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Ubuntu%20Snap%20%7C%20Windows%2011%20%7C%20Windows%2010-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-6366f1?style=flat-square)
@@ -22,7 +22,7 @@ Download, transcode, deduplicate, preview, and organize media from **YouTube**, 
 
 - **Windows 10 & Windows 11 (`mediagrabber.exe`, `grab.ps1`, Scheduled Task)**: See **[`WINDOWS.md`](./WINDOWS.md)**
 - **Linux, Ubuntu App Store (Snap), `.deb` & Proxmox LXC**: See **[`LINUX.md`](./LINUX.md)**
-- **Main `v2.2` Handoff & All Download Methods**: See **[`HANDOFF.md`](./HANDOFF.md)**
+- **Main `v2.3` Handoff & All Download Methods**: See **[`HANDOFF.md`](./HANDOFF.md)**
 
 ---
 
@@ -30,7 +30,7 @@ Download, transcode, deduplicate, preview, and organize media from **YouTube**, 
 
 ### Global npm CLI or `npx` (Windows, Linux & macOS)
 
-Install FFmpeg + Python extractors (`yt-dlp`, `spotdl`, `gallery-dl`), then install or run directly from **[npm (`mediagrabber@2.2.0`)](https://www.npmjs.com/package/mediagrabber)**:
+Install FFmpeg + Python extractors (`yt-dlp`, `spotdl`, `gallery-dl`), then install or run directly from **[npm (`mediagrabber@2.3.0`)](https://www.npmjs.com/package/mediagrabber)**:
 
 ```bash
 # Install globally
@@ -49,15 +49,15 @@ npx mediagrabber --open
   cd /opt/mediagrabber && \
   sudo bash deploy/install-linux.sh --stable
   ```
-- **Unified Release Zip (`mediagrabber-v2.2.zip`) via Download / SFTP & SSH**:
+- **Unified Release Zip (`mediagrabber-v2.3.zip`) via Download / SFTP & SSH**:
   ```bash
-  curl -fsSL -o ~/mediagrabber-v2.2.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.2/mediagrabber-v2.2.zip
-  sudo unzip -o ~/mediagrabber-v2.2.zip -d /opt/mediagrabber && \
+  curl -fsSL -o ~/mediagrabber-v2.3.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.3/mediagrabber-v2.3.zip
+  sudo unzip -o ~/mediagrabber-v2.3.zip -d /opt/mediagrabber && \
   cd /opt/mediagrabber && \
   sudo bash deploy/install-linux.sh --stable
   ```
-- **Standalone Linux Binary (No Node.js Required)**: Download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)** (`chmod +x mediagrabber-linux-x64 && ./mediagrabber-linux-x64 --open`).
-- **Ubuntu/Debian `.deb`**: Build with `npm run build:deb` (`deploy/build-deb.sh`) and install with `sudo apt install ./dist-deb/mediagrabber_2.2.0_amd64.deb`.
+- **Standalone Linux Binary (No Node.js Required)**: Download **`mediagrabber-linux-x64`** from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)** (`chmod +x mediagrabber-linux-x64 && ./mediagrabber-linux-x64 --open`).
+- **Ubuntu/Debian `.deb`**: Build with `npm run build:deb` (`deploy/build-deb.sh`) and install with `sudo apt install ./dist-deb/mediagrabber_2.3.0_amd64.deb`.
 - **Ubuntu App Store (Snap)**: Install from **[Snapcraft (`mediagrabber`)](https://snapcraft.io/mediagrabber)** (`sudo snap install mediagrabber && sudo snap connect mediagrabber:removable-media && mediagrabber --open`).
 
 ### Windows 10 & Windows 11 (PowerShell Installer, `.zip`, `.exe`, or `npm`)
@@ -69,8 +69,8 @@ npx mediagrabber --open
   Set-ExecutionPolicy -Scope Process Bypass
   .\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask
   ```
-- **Unified Release Zip (`mediagrabber-v2.2.zip`)**: Download from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)**, extract to `C:\MediaGrabber`, and run `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask`.
-- **Standalone `.exe` (No Node.js Required)**: Install `Gyan.FFmpeg` + `Python.Python.3.12` (`python -m pip install --upgrade pip yt-dlp spotdl gallery-dl`), download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2)**, and run `mediagrabber-win-x64.exe --open`.
+- **Unified Release Zip (`mediagrabber-v2.3.zip`)**: Download from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)**, extract to `C:\MediaGrabber`, and run `.\deploy\install-windows.ps1 -Channel stable -RegisterStartupTask`.
+- **Standalone `.exe` (No Node.js Required)**: Install `Gyan.FFmpeg` + `Python.Python.3.12` (`python -m pip install --upgrade pip yt-dlp spotdl gallery-dl`), download **`mediagrabber-win-x64.exe`** from **[GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3)**, and run `mediagrabber-win-x64.exe --open`.
 
 > **First-Run Setup**: Fresh installations on both Windows and Linux start cleanly with zero pre-saved accounts and automatically open the Setup Wizard so you create your own Administrator account immediately.
 
@@ -80,10 +80,10 @@ npx mediagrabber --open
 
 | Platform / Environment | Support Status | Reported Version Tag | Notes |
 | --- | --- | --- | --- |
-| **Ubuntu 22.04 / 24.04 LTS & Snap** | Fully Supported | `v2.2-Linux` | `deploy/install-linux.sh`, `.deb`, & `snap/snapcraft.yaml` |
-| **Debian 11 / 12 & Proxmox LXC** | Fully Supported | `v2.2-Linux` | Lightweight server / LXC container setup |
-| **Windows 11 (`Build >= 22000`)** | Fully Supported | `v2.2-Windows11` | `mediagrabber.exe`, `grab.ps1`, `deploy/install-windows.ps1` |
-| **Windows 10 (`Build < 22000`)** | Fully Supported | `v2.2-Windows10` | `mediagrabber.exe`, `grab.ps1`, `deploy/install-windows.ps1` |
+| **Ubuntu 22.04 / 24.04 LTS & Snap** | Fully Supported | `v2.3-Linux` | `deploy/install-linux.sh`, `.deb`, & `snap/snapcraft.yaml` |
+| **Debian 11 / 12 & Proxmox LXC** | Fully Supported | `v2.3-Linux` | Lightweight server / LXC container setup |
+| **Windows 11 (`Build >= 22000`)** | Fully Supported | `v2.3-Windows11` | `mediagrabber.exe`, `grab.ps1`, `deploy/install-windows.ps1` |
+| **Windows 10 (`Build < 22000`)** | Fully Supported | `v2.3-Windows10` | `mediagrabber.exe`, `grab.ps1`, `deploy/install-windows.ps1` |
 
 **Core Runtime**: Node.js `20+` / `22 LTS` (not required for standalone binaries or Snap).  
 **Mandatory Media Engines**: `yt-dlp`, `spotdl`, `gallery-dl`, `ffmpeg`, `jq` *(Linux)*, plus optional `deno` *(automatically installed by `install-windows.ps1`, `install-linux.sh`, `.deb`, and Snap)*.

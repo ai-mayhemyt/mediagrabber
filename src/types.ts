@@ -44,6 +44,7 @@ export interface MediaGrabberSettings {
   yt_base_path: string;
   music_base_path: string;
   gallery_base_path: string;
+  books_base_path?: string;
   cookies_youtube_path: string;
   cookies_gallery_path: string;
   jellyfin_url: string;
@@ -134,6 +135,23 @@ export interface RadioStation {
   tags?: string;
   bitrate?: number;
   codec?: string;
+  favicon?: string;
+}
+
+export interface RadioNowPlaying {
+  streamUrl: string;
+  resolvedStreamUrl?: string;
+  stationName: string;
+  streamTitle: string;
+  artist: string;
+  trackTitle: string;
+  artworkUrl: string;
+  stationFavicon: string;
+  genre: string;
+  bitrate: number | null;
+  contentType: string;
+  icySupported: boolean;
+  updatedAt: string;
 }
 
 export interface UserAccount {
@@ -320,18 +338,49 @@ export interface MediaPreviewTrack {
   lyricsRaw?: string;
 }
 
+export interface MediaChapterItem {
+  index: number;
+  title: string;
+  startTime: number;
+  endTime: number;
+}
+
+export interface EpubContentBlock {
+  tag: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li';
+  text: string;
+}
+
+export interface EpubChapterItem {
+  index: number;
+  id: string;
+  title: string;
+  href: string;
+  blocks: EpubContentBlock[];
+}
+
+export interface CbzPageEntry {
+  index: number;
+  name: string;
+  filename: string;
+}
+
 export interface MediaPreviewItem {
   inlineUrl: string;
   downloadUrl: string;
   filename: string;
   size_bytes: number;
   isAudio: boolean;
+  mediaType?: 'video' | 'audio' | 'audiobook' | 'ebook' | 'comic';
+  extension?: string;
   title?: string;
   artist?: string;
+  author?: string;
   album?: string;
   albumArtist?: string;
   year?: string;
   genre?: string;
+  publisher?: string;
+  language?: string;
   description?: string;
   coverUrl?: string;
   sourceUrl?: string;
@@ -343,6 +392,8 @@ export interface MediaPreviewItem {
   bitrate?: number | null;
   codec?: string;
   resolution?: string;
+  pageCount?: number | null;
+  chapters?: MediaChapterItem[];
   activeIndex?: number;
   tracks?: MediaPreviewTrack[];
 }

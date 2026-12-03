@@ -17,6 +17,31 @@ interface NightlyReleaseNote {
 
 const NIGHTLY_RELEASES: NightlyReleaseNote[] = [
   {
+    version: 'v2.3',
+    channel: 'Full Stable Release',
+    date: '2026-12-03',
+    summary:
+      'Bridge release introducing Live Radio ICY track & dynamic cover-art resolution, E-Books/Comics/Audiobooks library & built-in reader, and the OmniGrid 3.0 Companion Bridge API with official Isometric Glass Deck branding.',
+    items: [
+      {
+        kind: 'new',
+        text: 'Added Live Radio Studio Deck & ICY Metadata Engine (/api/radio/now-playing): parses live StreamTitle track info, resolves dynamic album artwork via iTunes Search + station favicons, and broadcasts real-time covers & track metadata to OS lockscreens and car head units via navigator.mediaSession.',
+      },
+      {
+        kind: 'new',
+        text: 'Added Books, Comics & Audiobooks Pipeline (books_base_path): scans, deduplicates, edits metadata, and opens .epub (chapter TOC, Sepia/Paper/Obsidian themes, font scaling), .cbz/.cbr (keyboard-navigable page viewer), .pdf, and .m4b audiobooks with embedded ffprobe chapters & playback speed controls.',
+      },
+      {
+        kind: 'new',
+        text: 'Added OmniGrid 3.0 Companion Bridge (/api/omnigrid/verify, /api/omnigrid/catalog, /api/omnigrid/radio/now-playing, /api/omnigrid/grab) authenticated via Bearer API keys, plus a dedicated Companion status card in Settings.',
+      },
+      {
+        kind: 'new',
+        text: 'Added the official OmniGrid 3.0 Isometric Glass Deck emblem and OmniGrid Dark theme preset in Theme Editor.',
+      },
+    ],
+  },
+  {
     version: 'v2.2',
     channel: 'Full Stable Release',
     date: '2026-12-02',

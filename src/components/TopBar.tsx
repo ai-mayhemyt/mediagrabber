@@ -32,7 +32,7 @@ const VIEW_LABELS: Record<ActiveView, string> = {
 export const TopBar: React.FC<TopBarProps> = ({
   activeView,
   themeMode,
-  version = 'v2.2',
+  version = 'v2.3',
   searchQuery,
   notificationsEnabled,
   notificationsBusy = false,

@@ -2,7 +2,7 @@
 
 <img src="public/logo.png" alt="MediaGrabber" width="320" />
 
-# MediaGrabber `v2.2` — Linux & Ubuntu Guide
+# MediaGrabber `v2.3` — Linux & Ubuntu Guide
 
 Complete installation, Ubuntu App Store (Snap), `.deb` package, npm CLI, `systemd`, `/usr/local/bin/grab`, and SSH/SFTP deployment guide for **Ubuntu 22.04/24.04 LTS**, **Debian 11/12**, and **Proxmox LXC**.
 
@@ -51,9 +51,9 @@ The Snap bundles Node.js 22, FFmpeg, `jq`, `yt-dlp`, `spotdl`, `gallery-dl`, and
 ```bash
 sudo snap install snapcraft --classic
 snapcraft
-sudo snap install ./mediagrabber_2.2.0_amd64.snap --dangerous
+sudo snap install ./mediagrabber_2.3.0_amd64.snap --dangerous
 snapcraft login
-snapcraft upload --release=stable mediagrabber_2.2.0_amd64.snap
+snapcraft upload --release=stable mediagrabber_2.3.0_amd64.snap
 ```
 
 ---
@@ -65,12 +65,12 @@ Build an installable `.deb` with systemd service, `/usr/bin/mediagrabber`, `/usr
 ```bash
 npm install --no-package-lock --legacy-peer-deps
 npm run build:deb
-sudo apt install -y ./dist-deb/mediagrabber_2.2.0_amd64.deb
+sudo apt install -y ./dist-deb/mediagrabber_2.3.0_amd64.deb
 ```
 
 ---
 
-## Option 4: Global npm Package or `npx` (`mediagrabber@2.2.0`)
+## Option 4: Global npm Package or `npx` (`mediagrabber@2.3.0`)
 
 Install mandatory extractors once, then install or launch via npm:
 
@@ -95,14 +95,14 @@ MEDIAGRABBER_DATA_DIR=/var/lib/mediagrabber mediagrabber --port 3000
 
 ---
 
-## Option 5: Unified Release Zip (`mediagrabber-v2.2.zip` via Download or SFTP & SSH)
+## Option 5: Unified Release Zip (`mediagrabber-v2.3.zip` via Download or SFTP & SSH)
 
-1. Download **`mediagrabber-v2.2.zip`** from [GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2) (or in **Utilities → Server Manager → Download Bundle (.zip)**).
+1. Download **`mediagrabber-v2.3.zip`** from [GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3) (or in **Utilities → Server Manager → Download Bundle (.zip)**).
 2. Extract and run the Linux installer over SSH:
 
 ```bash
-curl -fsSL -o ~/mediagrabber-v2.2.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.2/mediagrabber-v2.2.zip
-sudo unzip -o ~/mediagrabber-v2.2.zip -d /opt/mediagrabber && \
+curl -fsSL -o ~/mediagrabber-v2.3.zip https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.3/mediagrabber-v2.3.zip
+sudo unzip -o ~/mediagrabber-v2.3.zip -d /opt/mediagrabber && \
 cd /opt/mediagrabber && \
 sudo bash deploy/install-linux.sh --stable && \
 sudo systemctl restart mediagrabber && \
@@ -113,10 +113,10 @@ curl -s http://127.0.0.1:3000/healthz
 
 ## Option 6: Standalone Linux Binary (`mediagrabber-linux-x64` — No Node.js Required)
 
-Install mandatory extractors (`sudo apt install -y ffmpeg jq python3 python3-pip && python3 -m pip install --upgrade yt-dlp spotdl gallery-dl`), then download **`mediagrabber-linux-x64`** from [GitHub Releases (`v2.2`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.2):
+Install mandatory extractors (`sudo apt install -y ffmpeg jq python3 python3-pip && python3 -m pip install --upgrade yt-dlp spotdl gallery-dl`), then download **`mediagrabber-linux-x64`** from [GitHub Releases (`v2.3`)](https://github.com/ai-mayhemyt/mediagrabber/releases/tag/v2.3):
 
 ```bash
-curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.2/mediagrabber-linux-x64
+curl -fsSL -o mediagrabber-linux-x64 https://github.com/ai-mayhemyt/mediagrabber/releases/download/v2.3/mediagrabber-linux-x64
 chmod +x mediagrabber-linux-x64
 ./mediagrabber-linux-x64 --port 3000 --data-dir /var/lib/mediagrabber --open
 ```
